@@ -20,8 +20,8 @@ HP_REGISTER_COUNT = 200
 # Largest read verified on the device.
 HP_BLOCK_SIZE = 16
 
-# Blocks outside the live one, (address, count), required on every poll like
-# it: the energy counters and totals, split so that no read spans undefined
+# Blocks outside the live one, (address, count), read on every poll after it:
+# the energy counters and totals, split so that no read spans undefined
 # addresses, then total PV power and its neighbour.
 HP_EXTRA_BLOCKS = (
     (0x1000, 16),
@@ -124,7 +124,8 @@ def get_hp_data(host: str, port: int, unit_id: int = 1) -> dict[str, Any]:
         {"registers": {address: raw value}}.
 
     Raises:
-        EpeverReadError: if connecting or any read fails.
+        EpeverReadError: if connecting or any read times out, or a live block
+            read is refused. Refused HP_EXTRA_BLOCKS are left out.
     """
     client = ModbusTcpClient(host=host, port=port, retries=1, framer=FramerType.RTU)
     try:
@@ -140,7 +141,7 @@ def get_hp_data(host: str, port: int, unit_id: int = 1) -> dict[str, Any]:
             (address, min(HP_BLOCK_SIZE, end - address))
             for address in range(HP_FIRST_REGISTER, end, HP_BLOCK_SIZE)
         ]
-        for address, count in (*live, *HP_EXTRA_BLOCKS):
+        for address, count in live:
             values = _read_segment(client, "hp_live", address, count, unit_id)
             if values is None:
                 # A Tracer may answer these reads with an error; accepting
@@ -149,6 +150,12 @@ def get_hp_data(host: str, port: int, unit_id: int = 1) -> dict[str, Any]:
                     "hp_live", address, ValueError("error or short response")
                 )
             registers.update(enumerate(values, address))
+        # As with a Tracer's energy segment, a block the inverter refuses
+        # leaves its sensors unknown; only a timeout fails the poll.
+        for address, count in HP_EXTRA_BLOCKS:
+            values = _read_segment(client, "hp_extra", address, count, unit_id)
+            if values is not None:
+                registers.update(enumerate(values, address))
         return {"registers": registers}
     finally:
         client.close()

@@ -1,6 +1,5 @@
 """Device type selection, and that HP inverters are never written to."""
 
-
 import pytest
 from homeassistant.data_entry_flow import InvalidData
 from homeassistant.exceptions import ServiceValidationError
@@ -172,17 +171,34 @@ async def test_hp_pv_power(hass, hp_dongle):
     del hp_dongle.registers[0x1057]
     await coordinator.async_refresh()
     assert coordinator.consecutive_failures == 1
-    assert coordinator.last_failed_segment == "hp_live"
+    assert coordinator.last_failed_segment == "hp_extra"
+
+
+async def test_hp_refused_energy_block(hass, hp_dongle):
+    """A refused energy block leaves only its sensors unknown, as on a Tracer."""
+    hp_dongle.registers |= {0x1000: 7, 0x102A: 3}
+    hp_dongle.refused.add(0x102A)
+    entry = await setup(hass, hp_dongle, "hp_inverter")
+    coordinator = entry.runtime_data
+    for _ in range(3):
+        await coordinator.async_refresh()
+        assert coordinator.consecutive_failures == 0
+    await hass.async_block_till_done()
+    assert state(hass, entry, "load_usage_today").state == "unknown"
+    assert float(state(hass, entry, "pv1_energy_today").state) == 7
+    assert float(state(hass, entry, "battery_voltage").state) == 50.4
+    # Blocks after the refused one are still read.
+    assert float(state(hass, entry, "generation_today").state) == 0
 
 
 async def test_hp_silent_energy_block(hass, hp_dongle):
-    """An unanswered energy block fails the poll, like any live read."""
+    """An unanswered energy block fails the poll, as on a Tracer."""
     entry = await setup(hass, hp_dongle, "hp_inverter")
     coordinator = entry.runtime_data
     del hp_dongle.registers[0x102A]
     await coordinator.async_refresh()
     assert coordinator.consecutive_failures == 1
-    assert coordinator.last_failed_segment == "hp_live"
+    assert coordinator.last_failed_segment == "hp_extra"
     # The last values are kept until the failure threshold.
     assert float(state(hass, entry, "battery_voltage").state) == 50.4
 

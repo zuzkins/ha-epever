@@ -233,6 +233,8 @@ class FakeDongle:
     def __init__(self, registers, *, silent_outside):
         self.registers = registers
         self.silent_outside = silent_outside
+        # Addresses answered with a Modbus exception.
+        self.refused = set()
         self.requests = []
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
@@ -261,7 +263,9 @@ class FakeDongle:
                 )
                 self.requests.append((function, address, count))
                 wanted = range(address, address + count)
-                if function in (3, 4) and all(a in self.registers for a in wanted):
+                if address in self.refused:
+                    reply = bytes([unit, function | 0x80, 2])
+                elif function in (3, 4) and all(a in self.registers for a in wanted):
                     values = [self.registers[a] for a in wanted]
                     reply = bytes([unit, function, 2 * count])
                     reply += struct.pack(f">{count}H", *values)
