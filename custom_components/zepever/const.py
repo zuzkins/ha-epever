@@ -23,7 +23,6 @@ DEVICE_MODELS = {
 DEFAULT_PORT = 9999
 DEFAULT_UNIT_ID = 1
 DEFAULT_SCAN_INTERVAL = 5  # seconds
-HP_SCAN_INTERVAL = 30  # seconds
 # Consecutive failed polls before entities go unavailable; earlier failures
 # keep serving the last good data so a dropped frame doesn't flap them.
 MAX_CONSECUTIVE_FAILURES = 3

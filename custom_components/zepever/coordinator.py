@@ -35,7 +35,6 @@ from .const import (
     HP_ENERGY_RETRY_INTERVAL,
     HP_LOG_INTERVAL,
     HP_LOG_SIZE,
-    HP_SCAN_INTERVAL,
     MAX_CONSECUTIVE_FAILURES,
     REACQUIRE_COOLDOWN_SECONDS,
 )
@@ -60,14 +59,11 @@ class EpeverDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     ) -> None:
         """Initialize coordinator."""
         self.device_type = entry.data.get(CONF_DEVICE_TYPE, DEVICE_TYPE_TRACER)
-        is_hp = self.device_type == DEVICE_TYPE_HP
         super().__init__(
             hass,
             _LOGGER,
             name=DOMAIN,
-            update_interval=timedelta(
-                seconds=HP_SCAN_INTERVAL if is_hp else DEFAULT_SCAN_INTERVAL
-            ),
+            update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
             config_entry=entry,
         )
         self.host = entry.data[CONF_DEVICE_ADDRESS]
