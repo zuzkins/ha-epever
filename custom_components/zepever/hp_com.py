@@ -33,8 +33,8 @@ HP_ENERGY_BLOCKS = (
     (0x102A, 8),
     (0x1046, 16),
 )
-# Total PV power and its neighbour, outside the live block but read on every
-# poll like it.
+# Total PV power and its neighbour: outside the live block, but live data, so
+# read and required on every poll like it.
 HP_PV_POWER_BLOCK = (0x1056, 2)
 
 # Fault bits: address -> bit -> name.
@@ -129,7 +129,7 @@ def get_hp_data(
     unit_id: int = 1,
     energy_blocks: Sequence[tuple[int, int]] = (),
 ) -> dict[str, Any]:
-    """Read the live data block, and optionally blocks outside it.
+    """Read the live data and total PV power, and optionally energy blocks.
 
     Returns:
         {"registers": {address: raw value}, "energy": ..., "energy_errors": ...}.
@@ -139,8 +139,8 @@ def get_hp_data(
         appear in neither.
 
     Raises:
-        EpeverReadError: if connecting or any live block read fails. Energy
-            failures don't raise.
+        EpeverReadError: if connecting, a live block or total PV power fails.
+            Energy failures don't raise.
     """
     client = ModbusTcpClient(host=host, port=port, retries=1, framer=FramerType.RTU)
     try:
@@ -152,8 +152,11 @@ def get_hp_data(
 
         registers: dict[int, int] = {}
         end = HP_FIRST_REGISTER + HP_REGISTER_COUNT
-        for address in range(HP_FIRST_REGISTER, end, HP_BLOCK_SIZE):
-            count = min(HP_BLOCK_SIZE, end - address)
+        live = [
+            (address, min(HP_BLOCK_SIZE, end - address))
+            for address in range(HP_FIRST_REGISTER, end, HP_BLOCK_SIZE)
+        ]
+        for address, count in (*live, HP_PV_POWER_BLOCK):
             values = _read_segment(client, "hp_live", address, count, unit_id)
             if values is None:
                 # A Tracer may answer these reads with an error; accepting

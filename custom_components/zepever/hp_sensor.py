@@ -233,7 +233,6 @@ HP_SENSOR_DESCRIPTIONS: tuple[HpSensorEntityDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=0,
         address=0x1057,
-        energy=True,
     ),
     # Whole kWh, unscaled as in the app, which they matched on a device.
     _energy("pv1_energy_today", "PV1 Energy Today", 0x1000),

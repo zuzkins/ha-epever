@@ -278,7 +278,8 @@ def _custom_integrations(enable_custom_integrations, socket_enabled):
 @pytest.fixture
 def hp_dongle():
     """Dongle of an HP inverter."""
-    dongle = FakeDongle(dict(enumerate(HP_DUMP, 0x3000)), silent_outside=True)
+    registers = dict(enumerate(HP_DUMP, 0x3000)) | {0x1056: 0, 0x1057: 0}
+    dongle = FakeDongle(registers, silent_outside=True)
     yield dongle
     dongle.sock.close()
 
