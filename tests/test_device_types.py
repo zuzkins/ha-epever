@@ -1,6 +1,5 @@
 """Device type selection, and that HP inverters are never written to."""
 
-import time
 
 import pytest
 from homeassistant.data_entry_flow import InvalidData
@@ -97,8 +96,6 @@ async def test_hp_night_dump(hass, hp_dongle):
             assert "state_class" not in attributes
             assert "device_class" not in attributes
     assert all(f == 4 and c <= 16 for f, _, c in hp_dongle.requests)
-    # An unanswered energy block must not slow down the setup.
-    assert not energy_requests(hp_dongle)
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -133,23 +130,10 @@ async def test_hp_day_and_faults(hass, hp_dongle):
     assert hass.states.get("binary_sensor.dev_fault").state == "off"
 
 
-def energy_requests(dongle):
-    """Return the addresses of the energy reads so far."""
-    return [address for _, address, _ in dongle.requests if address < 0x1056]
-
-
 async def test_hp_energy(hass, hp_dongle):
-    """One energy block is read per poll, then all wait for their interval."""
-    hp_dongle.registers |= {a: 0 for a in range(0x1000, 0x1058)}
+    """The energy counters are read on every poll, from the first."""
     hp_dongle.registers |= {0x1000: 7, 0x104C: 1, 0x104D: 2}
     entry = await setup(hass, hp_dongle, "hp_inverter")
-    assert state(hass, entry, "pv1_energy_today").state == "unknown"
-    coordinator = entry.runtime_data
-    for _ in range(7):
-        await coordinator.async_refresh()
-    await hass.async_block_till_done()
-    requests = energy_requests(hp_dongle)
-    assert requests == [0x1000, 0x1018, 0x102A, 0x1046]
     assert float(state(hass, entry, "pv1_energy_today").state) == 7
     total = state(hass, entry, "generation_total")
     assert float(total.state) == 0x20001
@@ -159,9 +143,16 @@ async def test_hp_energy(hass, hp_dongle):
     for key in ENERGY_TOTALS + ENERGY_TODAY:
         assert state(hass, entry, key).attributes["state_class"] == "total_increasing"
     assert float(state(hass, entry, "usage_total").state) == 0
-    assert coordinator.energy_errors == {}
+
+    hp_dongle.requests.clear()
+    hp_dongle.registers[0x1000] = 8
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert float(state(hass, entry, "pv1_energy_today").state) == 8
+    energy = [a for _, a, _ in hp_dongle.requests if a < 0x3000]
+    assert energy == [0x1000, 0x1018, 0x102A, 0x1046, 0x1056]
     result = await async_get_config_entry_diagnostics(hass, entry)
-    assert "0x1000" in result["registers"]
+    assert result["registers"]["0x1000"] == 8
 
 
 async def test_hp_pv_power(hass, hp_dongle):
@@ -185,38 +176,15 @@ async def test_hp_pv_power(hass, hp_dongle):
 
 
 async def test_hp_silent_energy_block(hass, hp_dongle):
-    """A silent energy block hides neither later blocks nor live data."""
-    hp_dongle.registers |= {a: 3 for a in range(0x102A, 0x1032)}
+    """An unanswered energy block fails the poll, like any live read."""
     entry = await setup(hass, hp_dongle, "hp_inverter")
     coordinator = entry.runtime_data
-    for _ in range(5):
-        await coordinator.async_refresh()
-        assert coordinator.last_update_success
-        assert coordinator.consecutive_failures == 0
-    await hass.async_block_till_done()
-    assert float(state(hass, entry, "load_usage_today").state) == 0x30003
-    assert state(hass, entry, "pv1_energy_today").state == "unknown"
+    del hp_dongle.registers[0x102A]
+    await coordinator.async_refresh()
+    assert coordinator.consecutive_failures == 1
+    assert coordinator.last_failed_segment == "hp_live"
+    # The last values are kept until the failure threshold.
     assert float(state(hass, entry, "battery_voltage").state) == 50.4
-    assert set(coordinator.energy_errors) == {0x1000, 0x1018, 0x1046}
-
-    # Silent blocks back off for longer than the answering one.
-    now = time.monotonic()
-    due = {block[0]: at - now for block, at in coordinator._energy_due.items()}
-    assert due[0x102A] < 301
-    assert all(due[a] > 3000 for a in coordinator.energy_errors)
-    count = len(energy_requests(hp_dongle))
-    await coordinator.async_refresh()
-    assert len(energy_requests(hp_dongle)) == count
-
-    # A block that answered keeps its values and its interval over a failure.
-    for address in range(0x102A, 0x1032):
-        del hp_dongle.registers[address]
-    coordinator._energy_due[(0x102A, 8)] = 0.0
-    await coordinator.async_refresh()
-    await hass.async_block_till_done()
-    assert 0x102A in coordinator.energy_errors
-    assert float(state(hass, entry, "load_usage_today").state) == 0x30003
-    assert coordinator._energy_due[(0x102A, 8)] - time.monotonic() < 301
 
 
 async def test_hp_removes_old_debug_entities(hass, hp_dongle):
@@ -259,14 +227,13 @@ async def test_hp_diagnostics(hass, hp_dongle):
     """Diagnostics carry the log, spaced by interval, without the address."""
     entry = await setup(hass, hp_dongle, "hp_inverter")
     coordinator = entry.runtime_data
-    coordinator._energy_due = dict.fromkeys(coordinator._energy_due, float("inf"))
     await coordinator.async_refresh()
     assert len(coordinator.register_log) == 1
     coordinator._last_register_log -= 300
     await coordinator.async_refresh()
     result = await async_get_config_entry_diagnostics(hass, entry)
     assert len(result["register_log"]) == 2
-    assert len(result["registers"]) == 202
+    assert len(result["registers"]) == 252
     assert result["registers"]["0x3021"] == 504
     assert "127.0.0.1" not in str(result)
 

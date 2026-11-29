@@ -10,6 +10,8 @@ import threading
 
 import pytest
 
+from custom_components.zepever.hp_com import HP_EXTRA_BLOCKS
+
 # 0x3000-0x30C7 of an HP5542-AH1050P2-A at night, from issue #9.
 HP_DUMP = [
     0,
@@ -278,7 +280,9 @@ def _custom_integrations(enable_custom_integrations, socket_enabled):
 @pytest.fixture
 def hp_dongle():
     """Dongle of an HP inverter."""
-    registers = dict(enumerate(HP_DUMP, 0x3000)) | {0x1056: 0, 0x1057: 0}
+    registers = dict(enumerate(HP_DUMP, 0x3000))
+    for address, count in HP_EXTRA_BLOCKS:
+        registers |= dict.fromkeys(range(address, address + count), 0)
     dongle = FakeDongle(registers, silent_outside=True)
     yield dongle
     dongle.sock.close()

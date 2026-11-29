@@ -44,12 +44,10 @@ class HpSensorEntityDescription(SensorEntityDescription):
     shift: int = 0
     width: int = 16
     states: dict[int, str] | None = None
-    # Read from the optional energy block instead of the live block.
-    energy: bool = False
 
     def decode(self, data: dict[str, dict[int, int]]) -> float | str | None:
         """Return the value, or None when its registers were not read."""
-        registers = data["energy" if self.energy else "registers"]
+        registers = data["registers"]
         value = registers.get(self.address)
         if value is None:
             return None
@@ -125,7 +123,6 @@ def _energy(key: str, name: str, address: int) -> HpSensorEntityDescription:
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         state_class=SensorStateClass.TOTAL_INCREASING,
         address=address,
-        energy=True,
         long=True,
     )
 
@@ -136,7 +133,6 @@ def _debug(
     unit: str,
     divisor: int = 1,
     signed: bool = False,
-    energy: bool = False,
     long: bool = False,
 ) -> HpSensorEntityDescription:
     """Describe a debug sensor."""
@@ -148,7 +144,6 @@ def _debug(
         address=address,
         divisor=divisor,
         signed=signed,
-        energy=energy,
         long=long,
     )
 

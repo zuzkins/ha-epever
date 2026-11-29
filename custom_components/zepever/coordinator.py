@@ -31,8 +31,6 @@ from .const import (
     DEVICE_TYPE_HP,
     DEVICE_TYPE_TRACER,
     DOMAIN,
-    HP_ENERGY_INTERVAL,
-    HP_ENERGY_RETRY_INTERVAL,
     HP_LOG_INTERVAL,
     HP_LOG_SIZE,
     MAX_CONSECUTIVE_FAILURES,
@@ -44,7 +42,7 @@ from .epever_com import (
     set_load_control_mode,
     set_manual_load_output,
 )
-from .hp_com import HP_ENERGY_BLOCKS, get_hp_data
+from .hp_com import get_hp_data
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -82,22 +80,17 @@ class EpeverDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # (UTC time, {address: value}) of the HP register blocks, HP only.
         self.register_log: deque[tuple[str, dict[int, int]]] = deque(maxlen=HP_LOG_SIZE)
         self._last_register_log: float | None = None
-        self._energy: dict[int, int] = {}
-        # When each energy block is due, and why its last read failed.
-        self._energy_due = dict.fromkeys(HP_ENERGY_BLOCKS, 0.0)
-        self.energy_errors: dict[int, str] = {}
-        self._answered_blocks: set[tuple[int, int]] = set()
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from Epever device."""
         try:
             async with self.modbus_lock:
-                if self.device_type == DEVICE_TYPE_HP:
-                    data = await self._async_get_hp_data()
-                else:
-                    data = await self.hass.async_add_executor_job(
-                        get_all_data, self.host, self.port, self.unit_id
-                    )
+                data = await self.hass.async_add_executor_job(
+                    get_hp_data if self.device_type == DEVICE_TYPE_HP else get_all_data,
+                    self.host,
+                    self.port,
+                    self.unit_id,
+                )
             if data is None:
                 raise UpdateFailed("Failed to retrieve data from device")
         except Exception as err:
@@ -130,39 +123,6 @@ class EpeverDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._log_registers(data)
         return data
 
-    async def _async_get_hp_data(self) -> dict[str, Any]:
-        """Read the HP inverter, with the energy block that is due, if any.
-
-        At most one energy block is read per poll, which bounds the time lost
-        to unanswered reads and keeps a silent block from hiding the others.
-        """
-        block = None
-        # Not on the first poll: an unanswered read must not delay the setup.
-        if self.data is not None:
-            block = min(HP_ENERGY_BLOCKS, key=self._energy_due.__getitem__)
-            if self._energy_due[block] > time.monotonic():
-                block = None
-        data = await self.hass.async_add_executor_job(
-            get_hp_data, self.host, self.port, self.unit_id, [block] if block else []
-        )
-        if block is not None:
-            address = block[0]
-            error = data["energy_errors"].get(address)
-            if error is None:
-                self._answered_blocks.add(block)
-                self.energy_errors.pop(address, None)
-            else:
-                self.energy_errors[address] = error
-            interval = (
-                HP_ENERGY_INTERVAL
-                if block in self._answered_blocks
-                else HP_ENERGY_RETRY_INTERVAL
-            )
-            self._energy_due[block] = time.monotonic() + interval
-        # Counters keep their last value over a failed read.
-        self._energy = {**self._energy, **data["energy"]}
-        return {"registers": data["registers"], "energy": self._energy}
-
     def _log_registers(self, data: dict[str, Any]) -> None:
         """Keep a register snapshot every HP_LOG_INTERVAL seconds."""
         now = time.monotonic()
@@ -174,7 +134,7 @@ class EpeverDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.register_log.append(
                 (
                     dt_util.utcnow().isoformat(timespec="seconds"),
-                    {**data["energy"], **data["registers"]},
+                    data["registers"],
                 )
             )
 

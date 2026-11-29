@@ -7,8 +7,6 @@ inverter: nothing here may write. Reads of unknown addresses can go
 unanswered instead of raising a Modbus exception.
 """
 
-import logging
-from collections.abc import Sequence
 from typing import Any
 
 from pymodbus import FramerType
@@ -16,26 +14,22 @@ from pymodbus.client import ModbusTcpClient
 
 from .epever_com import _INIT_SEQUENCE, EpeverReadError, _read_segment
 
-_LOGGER = logging.getLogger(__name__)
-
 # The live data block. It also answers with FC 0x03, with the same values.
 HP_FIRST_REGISTER = 0x3000
 HP_REGISTER_COUNT = 200
 # Largest read verified on the device.
 HP_BLOCK_SIZE = 16
 
-# Energy counters and totals, (address, count), read every few minutes. Split
-# so that no read spans undefined addresses. Each is read on its own: any of
-# them may go unanswered.
-HP_ENERGY_BLOCKS = (
+# Blocks outside the live one, (address, count), required on every poll like
+# it: the energy counters and totals, split so that no read spans undefined
+# addresses, then total PV power and its neighbour.
+HP_EXTRA_BLOCKS = (
     (0x1000, 16),
     (0x1018, 10),
     (0x102A, 8),
     (0x1046, 16),
+    (0x1056, 2),
 )
-# Total PV power and its neighbour: outside the live block, but live data, so
-# read and required on every poll like it.
-HP_PV_POWER_BLOCK = (0x1056, 2)
 
 # Fault bits: address -> bit -> name.
 HP_FAULTS: dict[int, dict[int, str]] = {
@@ -123,24 +117,14 @@ def active_bits(
     ]
 
 
-def get_hp_data(
-    host: str,
-    port: int,
-    unit_id: int = 1,
-    energy_blocks: Sequence[tuple[int, int]] = (),
-) -> dict[str, Any]:
-    """Read the live data and total PV power, and optionally energy blocks.
+def get_hp_data(host: str, port: int, unit_id: int = 1) -> dict[str, Any]:
+    """Read the live data block and HP_EXTRA_BLOCKS.
 
     Returns:
-        {"registers": {address: raw value}, "energy": ..., "energy_errors": ...}.
-        "energy" has the same shape as "registers" and holds the blocks that
-        were read; "energy_errors" maps the first address of a failed block to
-        its error. After a failure the remaining blocks are not read, and
-        appear in neither.
+        {"registers": {address: raw value}}.
 
     Raises:
-        EpeverReadError: if connecting, a live block or total PV power fails.
-            Energy failures don't raise.
+        EpeverReadError: if connecting or any read fails.
     """
     client = ModbusTcpClient(host=host, port=port, retries=1, framer=FramerType.RTU)
     try:
@@ -156,7 +140,7 @@ def get_hp_data(
             (address, min(HP_BLOCK_SIZE, end - address))
             for address in range(HP_FIRST_REGISTER, end, HP_BLOCK_SIZE)
         ]
-        for address, count in (*live, HP_PV_POWER_BLOCK):
+        for address, count in (*live, *HP_EXTRA_BLOCKS):
             values = _read_segment(client, "hp_live", address, count, unit_id)
             if values is None:
                 # A Tracer may answer these reads with an error; accepting
@@ -165,26 +149,6 @@ def get_hp_data(
                     "hp_live", address, ValueError("error or short response")
                 )
             registers.update(enumerate(values, address))
-
-        energy: dict[int, int] = {}
-        energy_errors: dict[int, str] = {}
-        # After the live block, and stopping at the first failure, because a
-        # timed-out RTU stream can't be trusted afterwards.
-        for address, count in energy_blocks:
-            try:
-                values = _read_segment(client, "hp_energy", address, count, unit_id)
-            except EpeverReadError as err:
-                energy_errors[address] = str(err)
-                _LOGGER.debug("Energy block not readable: %s", err)
-                break
-            if values is None:
-                energy_errors[address] = "error or short response"
-                break
-            energy.update(enumerate(values, address))
-        return {
-            "registers": registers,
-            "energy": energy,
-            "energy_errors": energy_errors,
-        }
+        return {"registers": registers}
     finally:
         client.close()
