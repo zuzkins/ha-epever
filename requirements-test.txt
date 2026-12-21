@@ -1,0 +1,5 @@
+# This test harness installs Home Assistant 2026.10.4.
+pytest-homeassistant-custom-component==0.13.375
+# Match that release's package_constraints.txt for the Bluetooth fixture and Modbus.
+habluetooth==7.1.2
+pymodbus==3.13.1
