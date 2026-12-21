@@ -331,6 +331,19 @@ async def test_tracer_requires_some_readable_registers(hass, tracer_dongle):
     assert entry.runtime_data.consecutive_failures == 1
 
 
+@pytest.mark.parametrize("existing_type", [None, "tracer"])
+async def test_duplicate_adapter(hass, tracer_dongle, existing_type):
+    """Existing and legacy entries reserve the adapter even while unloaded."""
+    entry = MockConfigEntry(domain=DOMAIN, data=data_for(tracer_dongle, existing_type))
+    entry.add_to_hass(hass)
+    flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], data_for(tracer_dongle, "hp_inverter") | {"device_name": "HP"}
+    )
+    assert result["reason"] == "already_configured"
+    assert not tracer_dongle.requests
+
+
 async def test_config_flow_requires_a_choice(hass, tracer_dongle):
     """There is no default device type."""
     flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})

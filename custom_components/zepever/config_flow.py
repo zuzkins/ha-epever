@@ -85,6 +85,12 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
         """Handle the initial step."""
         errors: dict[str, str] = {}
         if user_input is not None:
+            # The adapter accepts only one TCP client, even across device types.
+            endpoint = {
+                CONF_DEVICE_ADDRESS: user_input[CONF_DEVICE_ADDRESS],
+                CONF_DEVICE_PORT: user_input[CONF_DEVICE_PORT],
+            }
+            self._async_abort_entries_match(endpoint)
             try:
                 info = await validate_input(self.hass, user_input)
             except CannotConnect:
@@ -93,6 +99,8 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.exception("Unexpected exception")
                 errors["base"] = "unknown"
             else:
+                # Another setup flow may have finished during the connection test.
+                self._async_abort_entries_match(endpoint)
                 return self.async_create_entry(title=info["title"], data=user_input)
 
         return self.async_show_form(
