@@ -1,4 +1,4 @@
 {
-    "name": "Epever (experimental)",
-    "homeassistant": "2025.12.0"
-  }
+  "name": "Epever",
+  "homeassistant": "2025.12.0"
+}

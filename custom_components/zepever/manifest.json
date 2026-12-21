@@ -1,11 +1,14 @@
 {
   "domain": "zepever",
   "name": "Epever",
+  "categories": ["energy.solar_batteries", "energy.meters_monitoring"],
   "codeowners": ["@zuzkins"],
   "config_flow": true,
+  "connectivity": ["modbus", "network"],
   "documentation": "https://github.com/zuzkins/ha-epever",
+  "integration_type": "device",
   "iot_class": "local_polling",
-  "quality_scale": "bronze",
+  "issue_tracker": "https://github.com/zuzkins/ha-epever/issues",
   "requirements": ["pymodbus>=3.11.2,<3.14"],
   "version": "0.7.3"
 }
