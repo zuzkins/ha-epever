@@ -2,11 +2,11 @@
     "services": {
         "force_mppt_reacquire": {
             "name": "Force MPPT reacquire",
-            "description": "Experimental: briefly halts PV production (by temporarily lowering the power-component temperature limit) to provoke a fresh MPPT sweep. Rate-limited to once per minute.",
+            "description": "Experimental Tracer control. Temporarily lowers the controller's internal temperature limit to interrupt charging and trigger a new MPPT sweep. A failed restore can leave charging stopped across restarts. For occasional manual use only.",
             "fields": {
                 "device_id": {
                     "name": "Device",
-                    "description": "The Epever controller to toggle. May be omitted when only one is set up."
+                    "description": "Select the Tracer controller. Optional when only one Tracer is loaded."
                 },
                 "off_seconds": {
                     "name": "Off time",
@@ -87,16 +87,17 @@
         },
         "error": {
             "cannot_connect": "Failed to connect",
-            "invalid_auth": "Invalid authentication",
             "unknown": "Unexpected error"
         },
         "step": {
             "user": {
+                "title": "Epever",
+                "description": "Choose your device type and enter the WiFi adapter's TCP server address and port.",
                 "data": {
                     "device_type": "Device type",
-                    "host": "Host",
-                    "password": "Password",
-                    "username": "Username"
+                    "device_name": "Device name",
+                    "device_address": "Device address",
+                    "device_port": "Device port"
                 }
             }
         }
