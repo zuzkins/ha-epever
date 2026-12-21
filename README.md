@@ -1,49 +1,25 @@
 # Epever Integration for Home Assistant
 
-[![Marketplace Custom](https://img.shields.io/badge/Marketplace-Custom-orange.svg)](https://www.home-assistant.io/integrations/marketplace)
-
-Monitor an Epever solar charge controller locally in Home Assistant through an
-Epever WiFi adapter. The integration reads live solar production, battery and
-load measurements, temperatures, state of charge, and energy totals directly
-from the controller without relying on the Epever cloud.
-
-It is useful for:
-
-- Seeing current PV production and battery status in one place
-- Recording solar generation and load consumption history
-- Using generated and consumed energy totals in the Home Assistant Energy dashboard
-- Building automations for low battery state of charge, high temperature, or other conditions
-
-```text
-Solar panels -> Epever controller -> Epever WiFi adapter
-                                             |
-                                         WiFi LAN
-                                             |
-                                      Home Assistant
-```
-
-> [!IMPORTANT]
-> The WiFi adapter must be configured as a **TCP Server** before Home Assistant
-> can connect to it. This is not its factory-default mode. Follow the device
-> setup below before installing the integration.
+Monitor Epever Tracer solar charge controllers and supported HP hybrid inverters
+in Home Assistant. The integration reads solar generation, battery and load
+measurements, and energy totals locally through an Epever WiFi adapter using
+Modbus RTU over TCP.
 
 ## Compatibility
 
-The confirmed setup is:
+| Device | Tested hardware | Support |
+| --- | --- | --- |
+| Tracer solar charge controller | Tracer AN series | Monitoring and load-output controls |
+| HP hybrid inverter | `HP5542-AH1050P2-A` | Experimental, read-only monitoring |
 
-- An Epever Tracer AN-series solar charge controller
-- `EPEVER-WiFi-2.4G-RJ45-D` WiFi adapter
-
-Other Epever controllers that expose the same Modbus register map may work, but
-have not been verified. Please report results from other hardware in the issue
-tracker.
-
-The integration uses **Modbus RTU over TCP**.
+Both setups use the `EPEVER-WiFi-2.4G-RJ45-D` adapter. Compatibility with other
+models and firmware may vary. [HP inverter testing](https://github.com/zuzkins/ha-epever/issues/9)
 
 ### Requirements
 
 - Home Assistant 2025.12.0 or later
-- An Epever controller connected to a compatible WiFi adapter
+- An Epever device configured with Modbus unit ID `1`
+- A compatible WiFi adapter configured as a **TCP Server**
 - A 2.4 GHz WiFi network for the adapter
 - Network connectivity from Home Assistant to the adapter
 - A stable IP address for the adapter, preferably assigned with a DHCP reservation
@@ -52,7 +28,7 @@ The integration uses **Modbus RTU over TCP**.
 
 ### 1. Connect the adapter to WiFi
 
-1. Connect the WiFi adapter to the communication port on the Epever controller.
+1. Connect the WiFi adapter to the device's RS485 communication port.
 2. Use the Epever or Solar Guardian app to connect the adapter to your 2.4 GHz WiFi network.
 3. Find the adapter's IP address in the app or your router's list of connected devices.
 4. Reserve that address in your router so it does not change later.
@@ -73,36 +49,31 @@ Do not change the serial port parameters.
 <img src="docs/epever_wifi_setup.png" alt="Epever WiFi adapter configured as a TCP server on port 9999" width="900">
 
 > [!NOTE]
-> The adapter normally uses `TCP-Client` mode and port `15000` to connect to
-> `sg.mysolarguardian.com`. Home Assistant cannot connect to the adapter in
-> that mode. Changing it to `TCP-Server` provides local access and may stop
-> Solar Guardian cloud reporting.
+> Changing the adapter from `TCP-Client` to `TCP-Server` may stop Solar
+> Guardian cloud reporting.
 
+<!-- ha-marketplace:exclude-start -->
 ## Install the Integration
 
-This repository is not in the default catalog, so add it as a custom
-repository. Which steps apply depends on your Home Assistant version.
+[![Open Epever in the Marketplace or HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=zuzkins&repository=ha-epever&category=integration)
+
+The button opens Epever in Marketplace on Home Assistant 2026.11 and later, or
+in HACS on older versions with HACS installed. Follow the prompts to add the
+repository if needed, then install it.
 
 ### Marketplace (Home Assistant 2026.11 and later)
 
-Home Assistant 2026.11 replaced HACS with the built-in Marketplace. Do not
-install HACS on these versions. Integrations already installed through HACS
-are migrated automatically.
+1. Open **Settings > Marketplace** as an administrator and search for **Epever**.
+2. If it does not appear, select **Add from link**, enter `https://github.com/zuzkins/ha-epever`, and select **Add**. Connect GitHub if prompted.
+3. Open **Epever**, select **Install**, and follow the setup or restart prompt.
 
-1. Go to **Settings > Marketplace** as an administrator and accept the warning if prompted.
-2. Select **Add from link**.
-3. Enter `https://github.com/zuzkins/ha-epever` and select **Add**. Connect your GitHub account if prompted.
-4. Open the new **Epever** entry and select **Install**, then confirm.
-5. Restart Home Assistant if a repair asks you to.
+Existing HACS installations migrate automatically to Marketplace. [Marketplace documentation](https://www.home-assistant.io/integrations/marketplace/#coming-from-hacs)
 
 ### HACS (Home Assistant 2026.10 and earlier)
 
-1. Open **HACS** in Home Assistant.
-2. Open the three-dot menu and select **Custom repositories**.
-3. Enter `https://github.com/zuzkins/ha-epever` as the repository.
-4. Select **Integration** as the category and click **Add**.
-5. Open the new **Epever** entry and click **Download**.
-6. Restart Home Assistant.
+1. Open **HACS** in Home Assistant and search for **Epever**.
+2. If it does not appear, open **Custom repositories** in the three-dot menu and add `https://github.com/zuzkins/ha-epever` under **Integration**.
+3. Open **Epever**, select **Download**, and restart Home Assistant.
 
 <details>
 <summary>Manual installation</summary>
@@ -112,84 +83,88 @@ are migrated automatically.
 3. Restart Home Assistant.
 
 </details>
+<!-- ha-marketplace:exclude-end -->
 
 ## Add the Device to Home Assistant
 
-1. Go to **Settings > Devices & services**.
-2. Click **Add Integration**.
-3. Search for **Epever**.
-4. Enter the connection details and click **Submit**.
+If the setup form did not open after installation, go to **Settings > Devices &
+services**, select **Add Integration**, and search for **Epever**. You can also
+[open the Epever setup form in Home Assistant](https://my.home-assistant.io/redirect/config_flow_start/?domain=zepever).
 
 | Field | Example | Description |
 | --- | --- | --- |
+| Device type | `Solar charge controller (Tracer)` | For an HP inverter, choose `HP series hybrid inverter (experimental, read-only)`. Each option uses a different register map. |
 | Device name | `Caravan MPPT` | The name shown in Home Assistant |
 | Device address | `192.168.1.100` | The reserved IP address of the WiFi adapter |
-| Device port | `9999` | The TCP Server port configured above |
+| Device port | `9999` | The adapter's TCP Server port. The default is `9999`. |
 
-Home Assistant tests the connection before creating the device. If submission
-fails, work through the troubleshooting section below.
-
-<img src="docs/home_assistant_configuration.png" alt="Epever integration configuration form" width="420">
+Select **Submit** to confirm Home Assistant can read data from the selected
+device type before it creates the entry.
 
 ## What You Get
 
-The integration polls the controller locally every five seconds and creates
-entities for:
+The integration polls both device types every five seconds. Use the energy
+counters under **Settings > Dashboards > Energy**.
 
-- PV voltage, current, and power
-- Battery voltage, current, power, state of charge, and voltage status
-- Load voltage, current, power, and physical output status
-- Load control mode and manual load-output control
-- Controller, battery, remote battery, and ambient temperatures
-- Generated energy for today, this month, this year, and total
-- Consumed load energy for today, this month, this year, and total
+- **Tracer** reports PV, battery, and load measurements, charging and battery
+  status, physical load-output status, and temperatures. It reports generated
+  and consumed energy for today, this month, this year, and the lifetime total.
+  Consumption covers only loads on the controller's load output.
+- **HP** reports both PV inputs, total PV power, battery state and flow, grid
+  and load measurements, operating status, and active faults. Daily and lifetime
+  energy counters are reported in whole kWh. For solar production in the Energy
+  dashboard, use **Total Generation** or the individual **PV1 Energy Total**
+  and **PV2 Energy Total** counters to count the same generation only once.
 
-Generated and consumed energy entities use Home Assistant's energy device class
-and can be selected in **Settings > Dashboards > Energy**. Consumed energy is
-the energy measured on the controller's load output; it does not include loads
-connected directly to the battery.
+<img src="docs/home_assistant_sensor_data.png" alt="Example Tracer sensor entities in Home Assistant" width="520">
 
-<img src="docs/home_assistant_sensor_data.png" alt="Epever sensor entities in Home Assistant" width="520">
-
-### Load output control
+### Tracer load output control
 
 The **Load control mode** configuration select exposes the controller's four
-documented modes: Manual control, Light on/off, Light on + timer, and Time
-control. Light and timer modes use thresholds and schedules already stored in
-the controller; this integration does not configure those settings.
+documented modes **Manual control**, **Light on/off**, **Light on + timer**, and
+**Time control**. Light and timer modes use the thresholds and schedules already
+stored in the controller. Changing the mode can immediately switch connected
+loads on or off.
 
 The **Manual load** switch is available only in Manual control mode. Its state
-comes from the controller's physical load-output status, so a protection such
-as low-voltage disconnect can reject an on command. A low-voltage disconnect
-error can also mean that no battery is connected. Changing the control mode can
-immediately change the load output; verify the controller's existing settings
-before selecting a different mode.
+comes from the controller's physical load-output status. A low-voltage disconnect
+can block an on command if the battery is disconnected or below the controller's
+reconnect voltage.
 
 ### Temperature readings
 
-Some controllers report placeholder values when no temperature probe is
-connected. In particular, a battery temperature fixed at `25.00 °C` or a
-remote battery temperature fixed at `0.00 °C` can indicate a missing probe
-rather than the actual temperature.
+Some Tracer controllers report placeholder values for missing temperature
+probes, such as a battery temperature fixed at `25.00 °C` or a remote battery
+temperature fixed at `0.00 °C`.
 
 ### Experimental MPPT reacquire control
 
-The device includes a **Force MPPT reacquire** button and service. This is a
-niche workaround for low-output solar arrays where the controller can remain at
-a poor operating point instead of finding the available maximum power. It
-temporarily halts solar charging to trigger a new MPPT sweep.
+The Tracer-only **Force MPPT reacquire** button and
+`zepever.force_mppt_reacquire` action attempt to trigger a new MPPT sweep by
+lowering the controller's stored temperature limit, temporarily halting solar
+charging. If the operation is interrupted or the limit cannot be restored,
+charging can remain halted across reboots. Check the Home Assistant logs for
+the original limit if restoration fails. Use this control manually and
+sparingly because it writes to the controller's flash memory.
 
-This control is not needed for ordinary operation and should not be used in
-routine or repeated automations. It has only been verified on the development
-hardware.
+The button holds charging off for five seconds after protection trips. The
+action accepts `off_seconds` from 2 to 15 (default 5). Specify `device_id`
+when more than one Tracer is loaded. Allow at least a minute between runs.
+
+## Remove the integration
+
+In **Settings > Devices & services > Epever**, open the menu for the device
+entry and select **Delete**. To remove the integration files, uninstall Epever
+from Marketplace or HACS and follow the restart prompt. Removing the integration
+leaves the adapter's TCP Server setting unchanged.
 
 ## Troubleshooting
 
 ### The integration cannot connect
 
 - Confirm that the adapter's web interface opens at `http://<device-ip>/`.
-- Confirm that **Protocol** is `TCP-Server`, not `TCP-Client`.
-- Confirm that both the adapter and Home Assistant use port `9999`.
+- Confirm **Protocol** is `TCP-Server` and the configured port matches in both the adapter and Home Assistant.
+- Check that **Device type** matches your hardware and the device uses Modbus unit ID `1`.
 - Confirm that Home Assistant can reach the adapter's IP address across any VLANs or firewall rules.
 - Check that the adapter's IP address has not changed.
 
@@ -223,9 +198,9 @@ verbose.
 
 Report problems and unverified hardware results in the
 [issue tracker](https://github.com/zuzkins/ha-epever/issues). Include the
-controller model, WiFi adapter model, Home Assistant version, and relevant
-debug logs.
+device model, WiFi adapter model, Home Assistant version, and relevant debug
+logs or diagnostics from the Epever integration entry.
 
 ## License
 
-This project is licensed under the MIT License.
+This project is licensed under the [MIT License](LICENSE).
