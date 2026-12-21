@@ -456,20 +456,24 @@ def _over_temp_tripped(client: ModbusTcpClient, unit_id: int) -> bool | None:
     return result.bits[0]
 
 
-def _restore_temp_limit(client: ModbusTcpClient, unit_id: int, value: int) -> None:
+def _restore_temp_limit(
+    client: ModbusTcpClient, unit_id: int, value: int, *, reconnect: bool = False
+) -> None:
     """Write the temperature limit back and verify by readback, retrying hard.
 
-    Production is halted when this is called; giving up leaves the
-    controller convinced it is overheating (persists across reboots), so
-    retry with reconnects and catch everything in between attempts. A write
-    ACK alone is not trusted — this firmware echoes writes it ignores — so
-    every attempt is verified with a readback.
+    A lowered limit can keep production halted across reboots. Reconnect
+    after a failed attempt and verify successful writes by readback because
+    this firmware can acknowledge writes it ignores.
     """
-    last_error: BaseException | str | None = None
+    last_error: Exception | str | None = None
     for attempt in range(1, _RESTORE_ATTEMPTS + 1):
         try:
-            if not client.connect():
-                raise ConnectionError("reconnect failed")
+            if reconnect or attempt > 1:
+                client.close()
+            if not client.connected:
+                if not client.connect():
+                    raise ConnectionError("reconnect failed")
+                client.send(_INIT_SEQUENCE)
             result = client.write_registers(
                 TEMP_LIMIT_REGISTER, [value], device_id=unit_id
             )
@@ -488,22 +492,19 @@ def _restore_temp_limit(client: ModbusTcpClient, unit_id: int, value: int) -> No
                 last_error = f"readback {readback} != {value}"
         except Exception as err:  # noqa: BLE001 - must keep retrying
             last_error = err
-            # Force a fresh connection (and re-init) for the next attempt.
-            client.close()
-            if client.connect():
-                client.send(_INIT_SEQUENCE)
         _LOGGER.warning(
             "Restore temperature limit attempt %d/%d failed: %s",
             attempt,
             _RESTORE_ATTEMPTS,
             last_error,
         )
-        time.sleep(1)
+        if attempt < _RESTORE_ATTEMPTS:
+            time.sleep(1)
     raise RuntimeError(
-        f"PV PRODUCTION IS STILL HALTED: could not restore holding register "
+        f"PV PRODUCTION MAY STILL BE HALTED: could not restore holding register "
         f"0x{TEMP_LIMIT_REGISTER:04X} to {value} after {_RESTORE_ATTEMPTS} "
-        f"attempts (last error: {last_error}). The controller thinks it is "
-        f"overheating and this persists across reboots — write {value} to "
+        f"attempts (last error: {last_error}). A lowered limit persists "
+        f"across reboots. Write {value} to "
         f"0x{TEMP_LIMIT_REGISTER:04X} manually to recover."
     )
 
@@ -518,10 +519,9 @@ def force_mppt_reacquire(
     firmware evaluates it roughly every 10 s), dwells off_seconds in the
     halted state, then restores the original value. The controller
     re-engages with a fresh MPPT sweep within ~a minute of the restore.
-    Experimental, see docs/epever_mppt_reacquire_experiment.md. Holds a
-    single connection for the whole toggle so a reconnect failure mid-window
-    cannot strand the controller in the halted state. The register is
-    flash-backed: intended for sporadic manual use, not tight loops.
+    Experimental, see docs/epever_mppt_reacquire_experiment.md. Reuses the
+    connection during the toggle and reconnects as needed to restore the
+    limit. The register is flash-backed and intended for sporadic manual use.
 
     Returns:
         Dict with the original limit, seconds until the protection tripped,
@@ -529,8 +529,7 @@ def force_mppt_reacquire(
 
     Raises:
         ConnectionError: if the device is unreachable.
-        RuntimeError: if a write fails or the protection never trips; the
-            message says whether the temperature limit was left lowered.
+        RuntimeError: if a write fails or the protection never trips.
     """
     client = ModbusTcpClient(host=host, port=port, retries=1, framer=FramerType.RTU)
     try:
@@ -563,25 +562,35 @@ def force_mppt_reacquire(
 
         before = _pv_snapshot(client, unit_id)
 
-        result = client.write_registers(
-            TEMP_LIMIT_REGISTER, [TEMP_LIMIT_DISABLE_VALUE], device_id=unit_id
-        )
-        if result.isError():
+        try:
+            result = client.write_registers(
+                TEMP_LIMIT_REGISTER, [TEMP_LIMIT_DISABLE_VALUE], device_id=unit_id
+            )
+            rejected = result.isError()
+        except Exception as err:
+            # A lost reply can mean the limit was already lowered. Restore
+            # over a fresh connection before reporting the original error.
+            _restore_temp_limit(client, unit_id, original, reconnect=True)
+            raise RuntimeError(
+                f"Could not confirm the disable write. Restored temperature "
+                f"limit to {original}: {err}"
+            ) from err
+        if rejected:
             raise RuntimeError(
                 f"Device rejected the disable write (temperature limit "
                 f"unchanged): {result}"
             )
-        _LOGGER.info(
-            "Temperature limit lowered to %d (original %d, before: %s); "
-            "waiting for the protection to trip",
-            TEMP_LIMIT_DISABLE_VALUE,
-            original,
-            before,
-        )
 
         mid = None
         trip_seconds: float | None = None
         try:
+            _LOGGER.info(
+                "Temperature limit lowered to %d (original %d, before: %s); "
+                "waiting for the protection to trip",
+                TEMP_LIMIT_DISABLE_VALUE,
+                original,
+                before,
+            )
             readback = _read_temp_limit(client, unit_id)
             if readback != TEMP_LIMIT_DISABLE_VALUE:
                 raise RuntimeError(
