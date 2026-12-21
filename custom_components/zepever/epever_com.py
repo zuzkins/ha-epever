@@ -618,7 +618,12 @@ def force_mppt_reacquire(
         finally:
             _restore_temp_limit(client, unit_id, original)
 
-        after = _pv_snapshot(client, unit_id)
+        # Restoration is verified. A lost logging read must not clear the cooldown.
+        try:
+            after = _pv_snapshot(client, unit_id)
+        except (ModbusException, OSError) as err:
+            _LOGGER.debug("Final MPPT snapshot unavailable: %s", err)
+            after = None
         _LOGGER.info(
             "Temperature limit restored to %d (tripped after %.1fs, mid: %s, "
             "after: %s); production typically re-engages with a fresh MPPT "

@@ -1,17 +1,22 @@
 """Regression tests for restoring the MPPT temperature limit."""
 
-from unittest.mock import Mock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
+from homeassistant.exceptions import ServiceValidationError
 from pymodbus.client import ModbusTcpClient
 from pymodbus.exceptions import ModbusIOException
 from pymodbus.pdu import ExceptionResponse
+from pymodbus.pdu.bit_message import ReadDiscreteInputsResponse
 from pymodbus.pdu.register_message import (
     ReadHoldingRegistersResponse,
+    ReadInputRegistersResponse,
     WriteMultipleRegistersResponse,
 )
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.zepever import epever_com
+from custom_components.zepever.coordinator import EpeverDataUpdateCoordinator
 
 
 @pytest.fixture
@@ -32,6 +37,42 @@ def modbus_client(monkeypatch):
     monkeypatch.setattr(epever_com, "ModbusTcpClient", Mock(return_value=client))
     monkeypatch.setattr(epever_com.time, "sleep", Mock())
     return client
+
+
+async def test_lost_final_snapshot_keeps_cooldown(hass, modbus_client):
+    """A missing log snapshot after verified restoration must not invite a retry."""
+    entry = MockConfigEntry(
+        domain="zepever", data={"device_address": "mock", "device_port": 502}
+    )
+    coordinator = EpeverDataUpdateCoordinator(hass, entry)
+    coordinator.async_request_refresh = AsyncMock()
+    register = epever_com.TEMP_LIMIT_REGISTER
+    disabled = epever_com.TEMP_LIMIT_DISABLE_VALUE
+    modbus_client.read_holding_registers.side_effect = [
+        ReadHoldingRegistersResponse(registers=[value])
+        for value in (8200, disabled, 8200)
+    ]
+    modbus_client.write_registers.return_value = WriteMultipleRegistersResponse(
+        address=register, count=1
+    )
+    modbus_client.read_discrete_inputs.return_value = ReadDiscreteInputsResponse(
+        bits=[True]
+    )
+    snapshot = ReadInputRegistersResponse(registers=[2400, 100, 2400, 0])
+    modbus_client.read_input_registers.side_effect = [
+        snapshot,
+        snapshot,
+        ModbusIOException("final reply lost"),
+    ]
+
+    await coordinator.async_force_mppt_reacquire(5)
+    coordinator.async_request_refresh.assert_awaited_once()
+    with pytest.raises(ServiceValidationError, match="retry in"):
+        await coordinator.async_force_mppt_reacquire(5)
+    assert modbus_client.write_registers.call_args_list == [
+        call(register, [disabled], device_id=1),
+        call(register, [8200], device_id=1),
+    ]
 
 
 def test_restore_after_disable_reply_is_lost(modbus_client):
