@@ -307,6 +307,30 @@ async def test_config_flow(hass, request, fixture, device_type, works):
         assert result["errors"] == {"base": "cannot_connect"}
 
 
+async def test_tracer_requires_some_readable_registers(hass, tracer_dongle):
+    """A device refusing every Tracer block must not gain write controls."""
+    tracer_dongle.registers.clear()
+    flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], data_for(tracer_dongle, "tracer")
+    )
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert not hass.config_entries.async_entries(DOMAIN)
+
+    # Firmware missing some blocks can still supply usable readings.
+    tracer_dongle.registers.update({0x311A: 80, 0x311B: 2000})
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], data_for(tracer_dongle, "tracer")
+    )
+    await hass.async_block_till_done()
+    entry = result["result"]
+    assert float(state(hass, entry, "battery_state_of_charge").state) == 80
+
+    tracer_dongle.registers.clear()
+    await entry.runtime_data.async_refresh()
+    assert entry.runtime_data.consecutive_failures == 1
+
+
 async def test_config_flow_requires_a_choice(hass, tracer_dongle):
     """There is no default device type."""
     flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})

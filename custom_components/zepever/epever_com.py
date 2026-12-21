@@ -183,7 +183,7 @@ def get_all_data(host: str, port: int, unit_id: int = 1) -> dict[str, Any] | Non
         unit_id: Modbus unit ID of the device.
 
     Returns:
-        Dictionary with all device data, or None on a decoding error.
+        Available device data, or None if no readings could be decoded.
 
     Raises:
         EpeverReadError: if connecting or a segment read fails at the
@@ -295,7 +295,8 @@ def get_all_data(host: str, port: int, unit_id: int = 1) -> dict[str, Any] | Non
             data["battery_temperature"] = _value16(registers[0])  # 0x331D
             data["ambient_temperature"] = _value16(registers[1])  # 0x331E
 
-        return data
+        # A Modbus peer can answer every request with an exception.
+        return data or None
 
     except (ConnectionError, TimeoutError, ValueError, IndexError):
         return None
