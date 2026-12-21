@@ -6,7 +6,6 @@ import logging
 from typing import Any
 
 import voluptuous as vol
-
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -54,9 +53,7 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
 
     Data has the keys from STEP_USER_DATA_SCHEMA with values provided by the user.
     """
-    get_data = (
-        get_hp_data if data[CONF_DEVICE_TYPE] == DEVICE_TYPE_HP else get_all_data
-    )
+    get_data = get_hp_data if data[CONF_DEVICE_TYPE] == DEVICE_TYPE_HP else get_all_data
     # Test connection by trying to fetch data
     try:
         result = await hass.async_add_executor_job(
@@ -64,13 +61,12 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
             data[CONF_DEVICE_ADDRESS],
             data[CONF_DEVICE_PORT],
         )
-        if result is None:
-            raise CannotConnect
     except Exception as err:
-        _LOGGER.exception("Error connecting to device: %s", err)
+        _LOGGER.debug("Could not read the device during setup: %s", err)
         raise CannotConnect from err
+    if result is None:
+        raise CannotConnect
 
-    # Return info that you want to store in the config entry.
     return {"title": data[CONF_DEVICE_NAME]}
 
 
