@@ -7,6 +7,7 @@ Run with: pytest -p no:cacheprovider -o asyncio_mode=auto tests
 import socket
 import struct
 import threading
+from contextlib import suppress
 
 import pytest
 
@@ -240,7 +241,17 @@ class FakeDongle:
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen()
         self.port = self.sock.getsockname()[1]
-        threading.Thread(target=self._serve, daemon=True).start()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        """Stop the server before Home Assistant checks for leaked threads."""
+        # On Linux, close alone does not wake accept in the server thread.
+        with suppress(OSError):
+            self.sock.shutdown(socket.SHUT_RDWR)
+        self.sock.close()
+        self.thread.join(timeout=2)
+        assert not self.thread.is_alive()
 
     def _serve(self):
         while True:
@@ -289,7 +300,7 @@ def hp_dongle():
         registers |= dict.fromkeys(range(address, address + count), 0)
     dongle = FakeDongle(registers, silent_outside=True)
     yield dongle
-    dongle.sock.close()
+    dongle.close()
 
 
 @pytest.fixture
@@ -301,4 +312,4 @@ def tracer_dongle():
     registers |= {0x331D: 2500, 0x331E: 2400, 0x903D: 0}
     dongle = FakeDongle(registers, silent_outside=False)
     yield dongle
-    dongle.sock.close()
+    dongle.close()
