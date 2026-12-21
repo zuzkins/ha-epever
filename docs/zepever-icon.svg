@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+  <defs>
+    <clipPath id="disc"><circle cx="128" cy="128" r="128"/></clipPath>
+    <mask id="gap"><path fill="#fff" d="M0 0H256V256H0Z"/><path d="M-20 206C70 196 104 104 156 104C206 104 220 166 262 214V270H-20Z" stroke="#000" stroke-width="26"/></mask>
+  </defs>
+  <g clip-path="url(#disc)">
+    <circle cx="128" cy="128" r="128" fill="#ffb224" mask="url(#gap)"/>
+    <path fill="#2f8cff" d="M-20 206C70 196 104 104 156 104C206 104 220 166 262 214V270H-20Z"/>
+    <path fill="#fff" d="M162 132L118 190H146L138 234L184 174H155Z"/>
+  </g>
+</svg>
