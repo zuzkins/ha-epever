@@ -189,7 +189,13 @@ class EpeverDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise HomeAssistantError(
                 "Home Assistant is shutting down (nothing was written)"
             )
-        await self._temp_limit_store.async_save({"limit": limit})
+        data = {"limit": limit}
+        await self._temp_limit_store.async_save(data)
+        # async_save only logs a failed write.
+        if await temp_limit_store(self.hass, self.config_entry).async_load() != data:
+            raise HomeAssistantError(
+                "Could not save the original temperature limit (nothing was written)"
+            )
 
     def _save_temp_limit(self, limit: int) -> None:
         """Persist the limit from the executor thread running the toggle."""

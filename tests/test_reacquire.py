@@ -11,6 +11,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import CoreState
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.storage import Store
+from homeassistant.util.file import WriteError
 from pymodbus.client import ModbusTcpClient
 from pymodbus.exceptions import ModbusIOException
 from pymodbus.pdu import ExceptionResponse
@@ -243,6 +244,23 @@ async def test_next_toggle_restores_the_saved_limit(hass, entry, tracer_dongle):
     with pytest.raises(HomeAssistantError, match="did not trip"):
         await EpeverDataUpdateCoordinator(hass, entry).async_force_mppt_reacquire(5)
     assert tracer_dongle.writes[-1] == (REGISTER, 8200)
+
+
+@pytest.mark.parametrize("leftover", [None, 7500])
+async def test_failed_save_writes_nothing(
+    hass, entry, tracer_dongle, monkeypatch, leftover
+):
+    """On a full disk, neither no limit nor an older one may count as saved."""
+    if leftover is not None:
+        await temp_limit_store(hass, entry).async_save({"limit": leftover})
+    monkeypatch.setattr(
+        "homeassistant.helpers.storage.write_utf8_file_atomic",
+        Mock(side_effect=WriteError("disk full")),
+    )
+    with pytest.raises(HomeAssistantError, match="Could not save"):
+        await EpeverDataUpdateCoordinator(hass, entry).async_force_mppt_reacquire(5)
+    assert tracer_dongle.writes == []
+    assert saved_limit(hass, entry) == leftover
 
 
 async def test_shutdown_writes_nothing(hass, entry, tracer_dongle):
