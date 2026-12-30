@@ -331,6 +331,80 @@ async def test_lost_final_snapshot_keeps_cooldown(hass, storage, modbus_client):
     assert saved_limit(hass, entry) is None
 
 
+def test_lost_replies_do_not_abort_the_toggle(modbus_client):
+    """A trip check is repeated and a log snapshot is skipped."""
+    modbus_client.read_holding_registers.side_effect = [
+        response(0x03, registers=[value]) for value in (8200, DISABLED, 8200)
+    ]
+    modbus_client.write_registers.return_value = response(0x10)
+    modbus_client.read_discrete_inputs.side_effect = [
+        ModbusIOException("trip check lost"),
+        response(0x02, bits=[True]),
+    ]
+    snapshot = response(0x04, registers=[2400, 100, 2400, 0])
+    modbus_client.read_input_registers.side_effect = [
+        snapshot,
+        ModbusIOException("snapshot after the trip lost"),
+        snapshot,
+    ]
+
+    result = epever_com.force_mppt_reacquire("mock", 502, 1, 5, None, Mock())
+
+    assert result["trip_seconds"] is not None
+    assert result["mid"] is None
+    assert result["after"] is not None
+    # Each lost reply ends its connection, so that it can't arrive later.
+    assert modbus_client.close.call_count == 3
+    # The dwell still follows the trip.
+    assert epever_com.time.sleep.call_args_list[-1] == call(5)
+    assert modbus_client.write_registers.call_args_list == [
+        call(REGISTER, [DISABLED], device_id=1),
+        call(REGISTER, [8200], device_id=1),
+    ]
+
+
+def test_late_replies_do_not_confirm_the_restore(modbus_client):
+    """82.00 V reads like the limit, so a late PV reply could pass for it."""
+    late = response(0x04, registers=[8200, 100, 8200, 0])
+    modbus_client.read_holding_registers.side_effect = [
+        response(0x03, registers=[8200]),
+        response(0x03, registers=[DISABLED]),
+        late,
+        response(0x03, registers=[8200]),
+    ]
+    modbus_client.write_registers.side_effect = [
+        response(0x10),
+        late,
+        response(0x10),
+        response(0x10),
+    ]
+    modbus_client.read_discrete_inputs.return_value = response(0x02, bits=[True])
+
+    epever_com.force_mppt_reacquire("mock", 502, 1, 5, None, Mock())
+
+    # Repeated until the write and the readback were both really answered.
+    assert modbus_client.write_registers.call_args_list == [
+        call(REGISTER, [DISABLED], device_id=1),
+        *[call(REGISTER, [8200], device_id=1)] * 3,
+    ]
+    assert modbus_client.read_holding_registers.call_count == 4
+
+
+def test_late_refusal_of_a_read_does_not_hide_the_disable_write(modbus_client):
+    """The limit was lowered, so it has to be restored."""
+    modbus_client.read_holding_registers.side_effect = [
+        response(0x03, registers=[value]) for value in (8200, DISABLED, 8200)
+    ]
+    modbus_client.write_registers.side_effect = [response(0x84), response(0x10)]
+    modbus_client.read_discrete_inputs.return_value = response(0x02, bits=[True])
+
+    epever_com.force_mppt_reacquire("mock", 502, 1, 5, None, Mock())
+
+    assert modbus_client.write_registers.call_args_list[-1] == call(
+        REGISTER, [8200], device_id=1
+    )
+
+
 def test_restore_after_disable_reply_is_lost(modbus_client):
     """Restore the original limit if the disable applied but its reply timed out."""
     register = epever_com.TEMP_LIMIT_REGISTER

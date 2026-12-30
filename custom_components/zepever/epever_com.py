@@ -453,10 +453,12 @@ def set_manual_load_output(host: str, port: int, unit_id: int, enabled: bool) ->
 
 
 def _pv_snapshot(client: ModbusTcpClient, unit_id: int) -> dict[str, float] | None:
-    """Read PV voltage/current/power for before/after experiment logging."""
+    """Read PV voltage/current/power for logging only; None if unreadable."""
     try:
         result = client.read_input_registers(address=0x3100, count=4, device_id=unit_id)
-    except (ConnectionError, TimeoutError, ValueError):
+    except (ModbusException, OSError, ValueError):
+        # The next request must not get this one's late reply.
+        client.close()
         return None
     if result.isError() or len(result.registers) < 4:
         return None
@@ -476,7 +478,7 @@ def _read_temp_limit(client: ModbusTcpClient, unit_id: int) -> int | None:
         )
     except (ConnectionError, TimeoutError, ValueError):
         return None
-    if result.isError() or len(result.registers) < 1:
+    if result.function_code != 0x03 or len(result.registers) != 1:
         return None
     return result.registers[0]
 
@@ -487,7 +489,9 @@ def _over_temp_tripped(client: ModbusTcpClient, unit_id: int) -> bool | None:
         result = client.read_discrete_inputs(
             address=OVER_TEMP_FLAG_ADDRESS, count=1, device_id=unit_id
         )
-    except (ConnectionError, TimeoutError, ValueError):
+    except (ModbusException, OSError, ValueError):
+        # The next request must not get this one's late reply.
+        client.close()
         return None
     if result.isError() or not result.bits:
         return None
@@ -513,7 +517,7 @@ def _restore_temp_limit(
             result = client.write_registers(
                 TEMP_LIMIT_REGISTER, [value], device_id=unit_id
             )
-            if result.isError():
+            if result.function_code != 0x10:
                 last_error = str(result)
             else:
                 readback = _read_temp_limit(client, unit_id)
@@ -657,7 +661,8 @@ def force_mppt_reacquire(
             result = client.write_registers(
                 TEMP_LIMIT_REGISTER, [TEMP_LIMIT_DISABLE_VALUE], device_id=unit_id
             )
-            rejected = result.isError()
+            # Any other reply is a late one; the readback below decides.
+            rejected = result.function_code == 0x90
         except Exception as err:
             # A lost reply can mean the limit was already lowered. Restore
             # over a fresh connection before reporting the original error.
@@ -708,12 +713,7 @@ def force_mppt_reacquire(
         finally:
             _restore_temp_limit(client, unit_id, original)
 
-        # Restoration is verified. A lost logging read must not clear the cooldown.
-        try:
-            after = _pv_snapshot(client, unit_id)
-        except (ModbusException, OSError) as err:
-            _LOGGER.debug("Final MPPT snapshot unavailable: %s", err)
-            after = None
+        after = _pv_snapshot(client, unit_id)
         _LOGGER.info(
             "Temperature limit restored to %d (tripped after %.1fs, mid: %s, "
             "after: %s); production typically re-engages with a fresh MPPT "
