@@ -31,6 +31,7 @@ from custom_components.zepever.coordinator import (
 
 REGISTER = epever_com.TEMP_LIMIT_REGISTER
 DISABLED = epever_com.TEMP_LIMIT_DISABLE_VALUE
+DISABLED_UNTIL_0_7_5 = 1000
 # The test harness replaces these with an in-memory fake for every test.
 REAL_STORE_METHODS = {
     name: getattr(Store, name)
@@ -209,10 +210,13 @@ async def test_setup_without_saved_limit_leaves_the_register_alone(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_setup_is_retried_until_the_limit_is_restored(hass, entry, tracer_dongle):
+@pytest.mark.parametrize("lowered", [DISABLED, DISABLED_UNTIL_0_7_5])
+async def test_setup_is_retried_until_the_limit_is_restored(
+    hass, entry, tracer_dongle, lowered
+):
     """A failed restore keeps the saved limit and has setup retried."""
     await temp_limit_store(hass, entry).async_save({"limit": 8200})
-    tracer_dongle.registers[REGISTER] = DISABLED
+    tracer_dongle.registers[REGISTER] = lowered
     tracer_dongle.refuse_writes.add(REGISTER)
 
     assert not await hass.config_entries.async_setup(entry.entry_id)
@@ -226,19 +230,25 @@ async def test_setup_is_retried_until_the_limit_is_restored(hass, entry, tracer_
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_unknown_original_limit_writes_nothing(hass, entry, tracer_dongle):
+@pytest.mark.parametrize("lowered", [DISABLED, DISABLED_UNTIL_0_7_5])
+async def test_unknown_original_limit_writes_nothing(
+    hass, entry, tracer_dongle, lowered
+):
     """The disable value without a saved limit must not lead to a guess."""
-    tracer_dongle.registers[REGISTER] = DISABLED
+    tracer_dongle.registers[REGISTER] = lowered
 
     with pytest.raises(HomeAssistantError, match="original limit is not known"):
         await EpeverDataUpdateCoordinator(hass, entry).async_force_mppt_reacquire(5)
     assert tracer_dongle.writes == []
 
 
-async def test_next_toggle_restores_the_saved_limit(hass, entry, tracer_dongle):
+@pytest.mark.parametrize("lowered", [DISABLED, DISABLED_UNTIL_0_7_5])
+async def test_next_toggle_restores_the_saved_limit(
+    hass, entry, tracer_dongle, lowered
+):
     """Running the action again recovers the saved limit, not a default."""
     await temp_limit_store(hass, entry).async_save({"limit": 8200})
-    tracer_dongle.registers[REGISTER] = DISABLED
+    tracer_dongle.registers[REGISTER] = lowered
 
     # The simulated controller never trips, so the toggle itself fails.
     with pytest.raises(HomeAssistantError, match="did not trip"):

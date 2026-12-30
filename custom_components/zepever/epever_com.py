@@ -49,7 +49,10 @@ _LOW_VOLTAGE_DISCONNECT_ERROR = (
 # units) are both no-ops on Tracer AN hardware — see
 # docs/epever_mppt_reacquire_experiment.md.
 TEMP_LIMIT_REGISTER = 0x9019
-TEMP_LIMIT_DISABLE_VALUE = 1000  # 10.00 °C
+# -50.00 °C as a signed 16-bit value: below any controller temperature.
+TEMP_LIMIT_DISABLE_VALUE = 60536
+# Up to 0.7.5 it was 1000 (10.00 °C), which an interrupted toggle may have left.
+_TEMP_LIMIT_DISABLE_VALUES = (TEMP_LIMIT_DISABLE_VALUE, 1000)
 _TEMP_LIMIT_SANE_RANGE = (6000, 10000)
 
 # Discrete input: "over temperature inside the device" — flips on when the
@@ -535,7 +538,7 @@ def restore_interrupted_temp_limit(
             raise RuntimeError(
                 f"Could not read holding register 0x{TEMP_LIMIT_REGISTER:04X}"
             )
-        if current != TEMP_LIMIT_DISABLE_VALUE:
+        if current not in _TEMP_LIMIT_DISABLE_VALUES:
             return False
         _restore_temp_limit(client, unit_id, saved_limit)
         return True
@@ -592,12 +595,12 @@ def force_mppt_reacquire(
                 f"Could not read holding register 0x{TEMP_LIMIT_REGISTER:04X}; "
                 f"aborting (nothing was written)"
             )
-        if original == TEMP_LIMIT_DISABLE_VALUE:
+        if original in _TEMP_LIMIT_DISABLE_VALUES:
             # Leftover from a previous toggle that failed to restore.
             if saved_limit is None:
                 raise RuntimeError(
                     f"0x{TEMP_LIMIT_REGISTER:04X} reads the disable value "
-                    f"{TEMP_LIMIT_DISABLE_VALUE} and the original limit is not "
+                    f"{original} and the original limit is not "
                     f"known (nothing was written). PV PRODUCTION MAY BE HALTED: "
                     f"set the controller's inner temperature upper limit "
                     f"manually to recover"
@@ -606,7 +609,7 @@ def force_mppt_reacquire(
                 "0x%04X reads the disable value %d - previous toggle did not "
                 "restore; using the saved limit %d as restore target",
                 TEMP_LIMIT_REGISTER,
-                TEMP_LIMIT_DISABLE_VALUE,
+                original,
                 saved_limit,
             )
             original = saved_limit

@@ -478,17 +478,33 @@ single-element list. The existing ordering keeps this safe on firmware that
 supports neither: the disable write is attempted before anything is
 changed, so a rejection aborts with nothing written.
 
+### Cold controller: -50 °C instead of 10 °C — 2026-12-30
+
+A limit of 10 °C (`1000`) cannot trip on a controller colder than that. Tried
+-50 °C on the test device, written as the signed 16-bit value `60536`, with the
+controller at 8.3 °C and no charging current:
+
+```text
+t= 0s    write 0x9019 = 60536; reads back 60536, status 0x000B
+t=~13s   protection trips: 0x2000 flag ON, status 0x0001
+         restore 0x9019 = 8500: flag clears, status back to 0x000B
+```
+
+So the limit is a signed value on this firmware. A firmware that reads it as
+unsigned would see 605 °C and never trip; the limit is then restored after the
+30 s timeout.
+
 ### Implemented in the integration (0x9019 method)
 
 The HA button/service (`Force MPPT reacquire` / `zepever.force_mppt_reacquire`)
 does, in order:
 
 1. Read `0x9019`; abort with nothing written if unreadable.
-2. If it reads the disable value `1000` (leftover from a crashed toggle),
-   use the limit saved on disk as the restore target. Without a saved
-   limit, refuse and write nothing.
+2. If it reads the disable value `60536`, or `1000` as used up to 0.7.5
+   (leftover from a crashed toggle), use the limit saved on disk as the
+   restore target. Without a saved limit, refuse and write nothing.
 3. If it reads outside 6000–10000, refuse and write nothing.
-4. Save the original limit to disk, then write `1000` and **verify by
+4. Save the original limit to disk, then write `60536` and **verify by
    readback** — this firmware ACKs writes it ignores, so an ACK alone
    proves nothing (phase-1 lesson).
 5. Poll the `0x2000` flag every 2 s for up to 30 s; if it never trips,
