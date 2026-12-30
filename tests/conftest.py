@@ -236,7 +236,9 @@ class FakeDongle:
         self.silent_outside = silent_outside
         # Addresses answered with a Modbus exception.
         self.refused = set()
+        self.refuse_writes = set()
         self.requests = []
+        self.writes = []
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen()
@@ -268,6 +270,9 @@ class FakeDongle:
     def _handle(self, client):
         while data := client.recv(512):
             data = data.removeprefix(bytes.fromhex("20020000"))
+            if data[1:2] == b"\x10":
+                self._handle_write(client, data)
+                continue
             for start in range(0, len(data) // 8 * 8, 8):
                 unit, function, address, count = struct.unpack(
                     ">BBHH", data[start : start + 6]
@@ -285,6 +290,17 @@ class FakeDongle:
                 else:
                     reply = bytes([unit, function | 0x80, 2])
                 client.sendall(reply + crc16(reply))
+
+    def _handle_write(self, client, data):
+        """Answer a write of a single holding register."""
+        unit, function, address, count, _, value = struct.unpack(">BBHHBH", data[:9])
+        self.writes.append((address, value))
+        if address in self.refuse_writes:
+            reply = bytes([unit, function | 0x80, 2])
+        else:
+            self.registers[address] = value
+            reply = struct.pack(">BBHH", unit, function, address, count)
+        client.sendall(reply + crc16(reply))
 
 
 @pytest.fixture(autouse=True)

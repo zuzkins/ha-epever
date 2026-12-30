@@ -95,6 +95,7 @@ async def test_hp_night_dump(hass, hp_dongle):
             assert "state_class" not in attributes
             assert "device_class" not in attributes
     assert all(f == 4 and c <= 16 for f, _, c in hp_dongle.requests)
+    assert hp_dongle.writes == []
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -237,6 +238,7 @@ async def test_hp_rejects_writes(hass, hp_dongle):
     with pytest.raises(ServiceValidationError):
         await entry.runtime_data.async_set_manual_load_output(True)
     assert len(hp_dongle.requests) == before
+    assert hp_dongle.writes == []
 
 
 async def test_hp_diagnostics(hass, hp_dongle):
