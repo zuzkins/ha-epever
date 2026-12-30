@@ -79,3 +79,7 @@ DEFAULT_OFF_SECONDS = 5
 MIN_OFF_SECONDS = 2
 MAX_OFF_SECONDS = 15
 REACQUIRE_COOLDOWN_SECONDS = 60
+# Original temperature limit, kept on disk while a toggle has it lowered.
+TEMP_LIMIT_STORAGE_KEY = f"{DOMAIN}.{{entry_id}}.temp_limit"
+TEMP_LIMIT_STORAGE_VERSION = 1
+TEMP_LIMIT_SAVE_TIMEOUT_SECONDS = 30

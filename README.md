@@ -142,10 +142,12 @@ temperature fixed at `0.00 °C`.
 The Tracer-only **Force MPPT reacquire** button and
 `zepever.force_mppt_reacquire` action attempt to trigger a new MPPT sweep by
 lowering the controller's stored temperature limit, temporarily halting solar
-charging. If the operation is interrupted or the limit cannot be restored,
-charging can remain halted across reboots. Check the Home Assistant logs for
-the original limit if restoration fails. Use this control manually and
-sparingly because it writes to the controller's flash memory.
+charging. The original limit is saved to disk first. If Home Assistant stops
+before restoring it, charging stays halted until the integration loads again
+and puts the saved limit back. If the limit is still lowered and no saved value
+exists, the integration writes nothing, and you must set the controller's inner
+temperature upper limit yourself. Use this control manually and sparingly
+because it writes to the controller's flash memory.
 
 The button holds charging off for five seconds after protection trips. The
 action accepts `off_seconds` from 2 to 15 (default 5). Specify `device_id`

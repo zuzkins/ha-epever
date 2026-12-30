@@ -1,9 +1,16 @@
 """Regression tests for restoring the MPPT temperature limit."""
 
+import asyncio
+import json
+import threading
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import CoreState
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.storage import Store
 from pymodbus.client import ModbusTcpClient
 from pymodbus.exceptions import ModbusIOException
 from pymodbus.pdu import ExceptionResponse
@@ -16,7 +23,18 @@ from pymodbus.pdu.register_message import (
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.zepever import epever_com
-from custom_components.zepever.coordinator import EpeverDataUpdateCoordinator
+from custom_components.zepever.coordinator import (
+    EpeverDataUpdateCoordinator,
+    temp_limit_store,
+)
+
+REGISTER = epever_com.TEMP_LIMIT_REGISTER
+DISABLED = epever_com.TEMP_LIMIT_DISABLE_VALUE
+# The test harness replaces these with an in-memory fake for every test.
+REAL_STORE_METHODS = {
+    name: getattr(Store, name)
+    for name in ("_async_load", "_async_write_data", "async_remove")
+}
 
 
 @pytest.fixture
@@ -39,7 +57,216 @@ def modbus_client(monkeypatch):
     return client
 
 
-async def test_lost_final_snapshot_keeps_cooldown(hass, modbus_client):
+@pytest.fixture
+def storage(hass, tmp_path):
+    """Use real files, so what is on disk can be checked."""
+    hass.config.config_dir = str(tmp_path)
+    # Undone before the harness removes its own patches, unlike monkeypatch.
+    with pytest.MonkeyPatch.context() as patch:
+        for name, method in REAL_STORE_METHODS.items():
+            patch.setattr(Store, name, method)
+        yield
+
+
+@pytest.fixture
+def entry(hass, storage, tracer_dongle, monkeypatch):
+    """Config entry of a Tracer whose limit is not the factory default."""
+    monkeypatch.setattr(epever_com, "_TRIP_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(epever_com.time, "sleep", Mock())
+    tracer_dongle.registers[REGISTER] = 8200
+    entry = MockConfigEntry(
+        domain="zepever",
+        data={"device_address": "127.0.0.1", "device_port": tracer_dongle.port},
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+def saved_limit(hass, entry):
+    """Return the limit in the storage file, None without a file."""
+    path = Path(temp_limit_store(hass, entry).path)
+    return json.loads(path.read_text())["data"]["limit"] if path.exists() else None
+
+
+async def test_interrupted_toggle_is_restored_at_next_setup(
+    hass, entry, tracer_dongle, monkeypatch
+):
+    """A restart while the limit is lowered puts back exactly the saved limit."""
+    on_disk = []
+    original_read = epever_com._read_temp_limit
+
+    def read_limit(client, unit_id):
+        on_disk.append(saved_limit(hass, entry))
+        return original_read(client, unit_id)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(epever_com, "_read_temp_limit", read_limit)
+        patch.setattr(
+            epever_com, "_restore_temp_limit", Mock(side_effect=RuntimeError("killed"))
+        )
+        with pytest.raises(HomeAssistantError, match="killed"):
+            await EpeverDataUpdateCoordinator(hass, entry).async_force_mppt_reacquire(5)
+    # Read before saving, then right after the disable write.
+    assert on_disk == [None, 8200]
+    assert tracer_dongle.writes == [(REGISTER, DISABLED)]
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert tracer_dongle.writes == [(REGISTER, DISABLED), (REGISTER, 8200)]
+    assert saved_limit(hass, entry) is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.fixture
+async def running_toggle(hass, entry, tracer_dongle, monkeypatch):
+    """Service call paused while the limit is lowered, and the event to resume it."""
+    lowered, resume = asyncio.Event(), threading.Event()
+
+    def trip(client, unit_id):
+        hass.loop.call_soon_threadsafe(lowered.set)
+        assert resume.wait(5)
+        return True
+
+    monkeypatch.setattr(epever_com, "_TRIP_TIMEOUT_SECONDS", 5)
+    monkeypatch.setattr(epever_com, "_over_temp_tripped", trip)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    service_call = hass.async_create_task(
+        hass.services.async_call("zepever", "force_mppt_reacquire", {}, blocking=True)
+    )
+    await asyncio.wait_for(lowered.wait(), 5)
+    assert tracer_dongle.registers[REGISTER] == DISABLED
+    yield service_call, resume
+    resume.set()
+
+
+async def test_cancelled_call_keeps_the_lock_until_restored(
+    hass, entry, tracer_dongle, running_toggle
+):
+    """A restarted automation must not let other requests in mid-toggle."""
+    service_call, resume = running_toggle
+    coordinator = entry.runtime_data
+    service_call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await service_call
+    assert coordinator.modbus_lock.locked()
+
+    resume.set()
+    await coordinator.async_wait_for_reacquire()
+    assert not coordinator.modbus_lock.locked()
+    assert tracer_dongle.registers[REGISTER] == 8200
+    assert saved_limit(hass, entry) is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("cancel_call", [False, True])
+@pytest.mark.parametrize("action", ["async_reload", "async_remove"])
+async def test_reload_and_removal_wait_for_a_running_toggle(
+    hass, entry, tracer_dongle, running_toggle, action, cancel_call
+):
+    """The saved limit stays until the toggle itself has restored it."""
+    service_call, resume = running_toggle
+    if cancel_call:
+        service_call.cancel()
+    request = hass.async_create_task(
+        getattr(hass.config_entries, action)(entry.entry_id)
+    )
+    await asyncio.wait([request], timeout=0.2)
+    # Not just setup waiting for the adapter, which serves one client at a time.
+    assert entry.state is ConfigEntryState.UNLOAD_IN_PROGRESS
+    assert saved_limit(hass, entry) == 8200
+    assert tracer_dongle.writes == [(REGISTER, DISABLED)]
+
+    resume.set()
+    await request
+    assert tracer_dongle.writes == [(REGISTER, DISABLED), (REGISTER, 8200)]
+    assert saved_limit(hass, entry) is None
+    await asyncio.wait([service_call])
+    assert service_call.cancelled() is cancel_call
+    if action == "async_reload":
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_setup_keeps_a_limit_changed_since(hass, entry, tracer_dongle):
+    """A saved limit must not overwrite a value that is not the disable value."""
+    await temp_limit_store(hass, entry).async_save({"limit": 8200})
+    tracer_dongle.registers[REGISTER] = 7500
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert tracer_dongle.writes == []
+    assert saved_limit(hass, entry) is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_setup_without_saved_limit_leaves_the_register_alone(
+    hass, entry, tracer_dongle
+):
+    """Nothing is read or written when no restore is pending."""
+    tracer_dongle.registers[REGISTER] = DISABLED
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert tracer_dongle.writes == []
+    assert all(address != REGISTER for _, address, _ in tracer_dongle.requests)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_setup_is_retried_until_the_limit_is_restored(hass, entry, tracer_dongle):
+    """A failed restore keeps the saved limit and has setup retried."""
+    await temp_limit_store(hass, entry).async_save({"limit": 8200})
+    tracer_dongle.registers[REGISTER] = DISABLED
+    tracer_dongle.refuse_writes.add(REGISTER)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert saved_limit(hass, entry) == 8200
+
+    tracer_dongle.refuse_writes.clear()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert tracer_dongle.registers[REGISTER] == 8200
+    assert saved_limit(hass, entry) is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_unknown_original_limit_writes_nothing(hass, entry, tracer_dongle):
+    """The disable value without a saved limit must not lead to a guess."""
+    tracer_dongle.registers[REGISTER] = DISABLED
+
+    with pytest.raises(HomeAssistantError, match="original limit is not known"):
+        await EpeverDataUpdateCoordinator(hass, entry).async_force_mppt_reacquire(5)
+    assert tracer_dongle.writes == []
+
+
+async def test_next_toggle_restores_the_saved_limit(hass, entry, tracer_dongle):
+    """Running the action again recovers the saved limit, not a default."""
+    await temp_limit_store(hass, entry).async_save({"limit": 8200})
+    tracer_dongle.registers[REGISTER] = DISABLED
+
+    # The simulated controller never trips, so the toggle itself fails.
+    with pytest.raises(HomeAssistantError, match="did not trip"):
+        await EpeverDataUpdateCoordinator(hass, entry).async_force_mppt_reacquire(5)
+    assert tracer_dongle.writes[-1] == (REGISTER, 8200)
+
+
+async def test_shutdown_writes_nothing(hass, entry, tracer_dongle):
+    """Store postpones writes during shutdown, so refuse to start."""
+    hass.set_state(CoreState.stopping)
+    try:
+        with pytest.raises(HomeAssistantError, match="shutting down"):
+            await EpeverDataUpdateCoordinator(hass, entry).async_force_mppt_reacquire(5)
+    finally:
+        hass.set_state(CoreState.running)
+    assert tracer_dongle.writes == []
+
+
+async def test_removing_the_entry_removes_the_saved_limit(hass, entry, caplog):
+    """The limit is logged for manual recovery before its file is deleted."""
+    await temp_limit_store(hass, entry).async_save({"limit": 8200})
+    assert saved_limit(hass, entry) == 8200
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    assert saved_limit(hass, entry) is None
+    assert "back to 8200" in caplog.text
+
+
+async def test_lost_final_snapshot_keeps_cooldown(hass, storage, modbus_client):
     """A missing log snapshot after verified restoration must not invite a retry."""
     entry = MockConfigEntry(
         domain="zepever", data={"device_address": "mock", "device_port": 502}
@@ -73,6 +300,7 @@ async def test_lost_final_snapshot_keeps_cooldown(hass, modbus_client):
         call(register, [disabled], device_id=1),
         call(register, [8200], device_id=1),
     ]
+    assert saved_limit(hass, entry) is None
 
 
 def test_restore_after_disable_reply_is_lost(modbus_client):
@@ -97,7 +325,7 @@ def test_restore_after_disable_reply_is_lost(modbus_client):
     modbus_client.write_registers.side_effect = write_limit
 
     with pytest.raises(RuntimeError, match="Restored temperature limit to 8200"):
-        epever_com.force_mppt_reacquire("mock", 502, unit_id=7)
+        epever_com.force_mppt_reacquire("mock", 502, 7, 5, None, Mock())
 
     assert value == original
     assert modbus_client.mock_calls == [
@@ -125,7 +353,7 @@ def test_disable_refusal_does_not_restore(modbus_client):
     modbus_client.write_registers.return_value = ExceptionResponse(16, 2)
 
     with pytest.raises(RuntimeError, match="Device rejected the disable write"):
-        epever_com.force_mppt_reacquire("mock", 502)
+        epever_com.force_mppt_reacquire("mock", 502, 1, 5, None, Mock())
 
     modbus_client.write_registers.assert_called_once_with(
         epever_com.TEMP_LIMIT_REGISTER,

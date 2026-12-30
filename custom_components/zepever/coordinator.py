@@ -12,6 +12,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -35,16 +36,31 @@ from .const import (
     HP_LOG_SIZE,
     MAX_CONSECUTIVE_FAILURES,
     REACQUIRE_COOLDOWN_SECONDS,
+    TEMP_LIMIT_SAVE_TIMEOUT_SECONDS,
+    TEMP_LIMIT_STORAGE_KEY,
+    TEMP_LIMIT_STORAGE_VERSION,
 )
 from .epever_com import (
     force_mppt_reacquire,
     get_all_data,
+    restore_interrupted_temp_limit,
     set_load_control_mode,
     set_manual_load_output,
 )
 from .hp_com import get_hp_data
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def temp_limit_store(hass: HomeAssistant, entry: ConfigEntry) -> Store[dict[str, int]]:
+    """Return the store for the temperature limit a toggle has to restore."""
+    return Store(
+        hass,
+        TEMP_LIMIT_STORAGE_VERSION,
+        TEMP_LIMIT_STORAGE_KEY.format(entry_id=entry.entry_id),
+        # Flushed to disk, so the value also survives a power cut.
+        atomic_writes=True,
+    )
 
 
 class EpeverDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -72,6 +88,8 @@ class EpeverDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # operation (poll or reacquire toggle) must hold this lock.
         self.modbus_lock = asyncio.Lock()
         self._last_reacquire: float | None = None
+        self._reacquire_task: asyncio.Task[None] | None = None
+        self._temp_limit_store = temp_limit_store(hass, entry)
         self.consecutive_failures = 0
         # Outcome of the most recent polls (True = success) and the segment
         # of the last failure, for the connection quality sensor.
@@ -164,6 +182,48 @@ class EpeverDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return CONNECTION_QUALITY_DEGRADED
         return CONNECTION_QUALITY_OK
 
+    async def _async_save_temp_limit(self, limit: int) -> None:
+        """Persist the limit before a toggle lowers it."""
+        # Store queues writes until the end of shutdown, too late for the toggle.
+        if self.hass.is_stopping:
+            raise HomeAssistantError(
+                "Home Assistant is shutting down (nothing was written)"
+            )
+        await self._temp_limit_store.async_save({"limit": limit})
+
+    def _save_temp_limit(self, limit: int) -> None:
+        """Persist the limit from the executor thread running the toggle."""
+        asyncio.run_coroutine_threadsafe(
+            self._async_save_temp_limit(limit), self.hass.loop
+        ).result(TEMP_LIMIT_SAVE_TIMEOUT_SECONDS)
+
+    async def _async_forget_temp_limit(self) -> None:
+        """Drop the saved limit once the controller has it back."""
+        try:
+            await self._temp_limit_store.async_remove()
+        except OSError as err:
+            _LOGGER.warning("Could not remove the saved temperature limit: %s", err)
+
+    async def async_restore_interrupted_reacquire(self) -> None:
+        """Finish the restore if a toggle was cut off, e.g. by a restart."""
+        async with self.modbus_lock:
+            if (saved := await self._temp_limit_store.async_load()) is None:
+                return
+            restored = await self.hass.async_add_executor_job(
+                restore_interrupted_temp_limit,
+                self.host,
+                self.port,
+                self.unit_id,
+                saved["limit"],
+            )
+            await self._async_forget_temp_limit()
+        if restored:
+            _LOGGER.warning(
+                "Restored the temperature limit to %d after an interrupted "
+                "MPPT reacquire",
+                saved["limit"],
+            )
+
     async def async_force_mppt_reacquire(self, off_seconds: int) -> None:
         """Toggle charging off/on to provoke an MPPT re-sweep (experimental).
 
@@ -186,15 +246,32 @@ class EpeverDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Claim the cooldown slot before the toggle so queued concurrent
         # calls are rejected instead of toggling back-to-back.
         self._last_reacquire = now
+        self._reacquire_task = self.hass.async_create_task(
+            self._async_run_reacquire(off_seconds), f"{DOMAIN} MPPT reacquire"
+        )
+        # Cancelling the caller must not release the lock mid-toggle.
+        await asyncio.shield(self._reacquire_task)
+
+    async def async_wait_for_reacquire(self) -> None:
+        """Wait for a running toggle to finish, whatever its outcome."""
+        if self._reacquire_task is not None:
+            await asyncio.wait([self._reacquire_task])
+
+    async def _async_run_reacquire(self, off_seconds: int) -> None:
+        """Run the toggle, holding the lock until the limit is restored."""
         try:
             async with self.modbus_lock:
+                saved = await self._temp_limit_store.async_load()
                 result = await self.hass.async_add_executor_job(
                     force_mppt_reacquire,
                     self.host,
                     self.port,
                     self.unit_id,
                     off_seconds,
+                    saved["limit"] if saved else None,
+                    self._save_temp_limit,
                 )
+                await self._async_forget_temp_limit()
         except Exception as err:
             # Let a failed attempt be retried immediately; if charging was
             # left disabled the user must be able to re-run this right away.

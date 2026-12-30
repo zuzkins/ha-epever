@@ -485,11 +485,12 @@ does, in order:
 
 1. Read `0x9019`; abort with nothing written if unreadable.
 2. If it reads the disable value `1000` (leftover from a crashed toggle),
-   self-heal: use the probe-confirmed factory default `8500` as the
-   restore target and continue.
+   use the limit saved on disk as the restore target. Without a saved
+   limit, refuse and write nothing.
 3. If it reads outside 6000–10000, refuse and write nothing.
-4. Write `1000`, then **verify by readback** — this firmware ACKs writes it
-   ignores, so an ACK alone proves nothing (phase-1 lesson).
+4. Save the original limit to disk, then write `1000` and **verify by
+   readback** — this firmware ACKs writes it ignores, so an ACK alone
+   proves nothing (phase-1 lesson).
 5. Poll the `0x2000` flag every 2 s for up to 30 s; if it never trips,
    restore and raise. On trip, take the mid snapshot (production halted,
    PV at Voc) and dwell `off_seconds`.
@@ -503,8 +504,8 @@ Remaining risks, accepted for sporadic manual use:
 
 - The register is flash-backed: a crash between "write low" and "restore"
   leaves the controller convinced it is overheating **across reboots**
-  until `0x9019` is restored (the next button press self-heals it, or
-  write `8500` manually).
+  until `0x9019` is restored. The next setup of the integration does that
+  from the saved limit.
 - Flash wear: 2 writes per toggle. Do not automate on a schedule without
   reconsidering this.
 - A whole toggle takes ~15-35 s and the coordinator poll queues behind it;

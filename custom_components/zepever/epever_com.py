@@ -2,6 +2,7 @@
 
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 from pymodbus import FramerType
@@ -49,7 +50,6 @@ _LOW_VOLTAGE_DISCONNECT_ERROR = (
 # docs/epever_mppt_reacquire_experiment.md.
 TEMP_LIMIT_REGISTER = 0x9019
 TEMP_LIMIT_DISABLE_VALUE = 1000  # 10.00 °C
-TEMP_LIMIT_DEFAULT = 8500  # 85.00 °C factory default, probe-confirmed
 _TEMP_LIMIT_SANE_RANGE = (6000, 10000)
 
 # Discrete input: "over temperature inside the device" — flips on when the
@@ -510,8 +510,46 @@ def _restore_temp_limit(
     )
 
 
+def restore_interrupted_temp_limit(
+    host: str, port: int, unit_id: int, saved_limit: int
+) -> bool:
+    """Put back the limit if an interrupted toggle left the disable value.
+
+    Any other reading means the limit was already restored or changed since,
+    so nothing is written.
+
+    Returns:
+        Whether the limit had to be restored.
+
+    Raises:
+        ConnectionError: if the device is unreachable.
+        RuntimeError: if the limit can't be read or restored.
+    """
+    client = ModbusTcpClient(host=host, port=port, retries=1, framer=FramerType.RTU)
+    try:
+        if not client.connect():
+            raise ConnectionError(f"Could not connect to {host}:{port}")
+        client.send(_INIT_SEQUENCE)
+        current = _read_temp_limit(client, unit_id)
+        if current is None:
+            raise RuntimeError(
+                f"Could not read holding register 0x{TEMP_LIMIT_REGISTER:04X}"
+            )
+        if current != TEMP_LIMIT_DISABLE_VALUE:
+            return False
+        _restore_temp_limit(client, unit_id, saved_limit)
+        return True
+    finally:
+        client.close()
+
+
 def force_mppt_reacquire(
-    host: str, port: int, unit_id: int = 1, off_seconds: int = 5
+    host: str,
+    port: int,
+    unit_id: int,
+    off_seconds: int,
+    saved_limit: int | None,
+    save_limit: Callable[[int], None],
 ) -> dict[str, Any]:
     """Briefly halt PV production to provoke an MPPT re-sweep.
 
@@ -523,6 +561,16 @@ def force_mppt_reacquire(
     Experimental, see docs/epever_mppt_reacquire_experiment.md. Reuses the
     connection during the toggle and reconnects as needed to restore the
     limit. The register is flash-backed and intended for sporadic manual use.
+
+    Args:
+        host: IP address of the Epever device.
+        port: Modbus TCP port of the device.
+        unit_id: Modbus unit ID of the device.
+        off_seconds: How long to stay halted after the protection trips.
+        saved_limit: Limit persisted by an earlier toggle that was not
+            confirmed as restored, if any.
+        save_limit: Persists the limit before it is lowered. Nothing is
+            written if it raises.
 
     Returns:
         Dict with the original limit, seconds until the protection tripped,
@@ -546,14 +594,22 @@ def force_mppt_reacquire(
             )
         if original == TEMP_LIMIT_DISABLE_VALUE:
             # Leftover from a previous toggle that failed to restore.
+            if saved_limit is None:
+                raise RuntimeError(
+                    f"0x{TEMP_LIMIT_REGISTER:04X} reads the disable value "
+                    f"{TEMP_LIMIT_DISABLE_VALUE} and the original limit is not "
+                    f"known (nothing was written). PV PRODUCTION MAY BE HALTED: "
+                    f"set the controller's inner temperature upper limit "
+                    f"manually to recover"
+                )
             _LOGGER.warning(
                 "0x%04X reads the disable value %d - previous toggle did not "
-                "restore; using the factory default %d as restore target",
+                "restore; using the saved limit %d as restore target",
                 TEMP_LIMIT_REGISTER,
                 TEMP_LIMIT_DISABLE_VALUE,
-                TEMP_LIMIT_DEFAULT,
+                saved_limit,
             )
-            original = TEMP_LIMIT_DEFAULT
+            original = saved_limit
         elif not _TEMP_LIMIT_SANE_RANGE[0] <= original <= _TEMP_LIMIT_SANE_RANGE[1]:
             raise RuntimeError(
                 f"0x{TEMP_LIMIT_REGISTER:04X} reads {original}, outside the "
@@ -562,6 +618,7 @@ def force_mppt_reacquire(
             )
 
         before = _pv_snapshot(client, unit_id)
+        save_limit(original)
 
         try:
             result = client.write_registers(

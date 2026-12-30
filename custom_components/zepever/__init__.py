@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_DEVICE_ID, Platform
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import ConfigEntryNotReady, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -22,8 +24,10 @@ from .const import (
     MIN_OFF_SECONDS,
     SERVICE_FORCE_MPPT_REACQUIRE,
 )
-from .coordinator import EpeverDataUpdateCoordinator
+from .coordinator import EpeverDataUpdateCoordinator, temp_limit_store
 from .hp_sensor import HP_DEBUG_KEY_PREFIX, HP_SENSOR_DESCRIPTIONS
+
+_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -115,6 +119,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: EpeverConfigEntry) -> bool:
     """Set up Epever from a config entry."""
     coordinator = EpeverDataUpdateCoordinator(hass, entry)
+    if _is_tracer(entry):
+        try:
+            await coordinator.async_restore_interrupted_reacquire()
+        except Exception as err:
+            # Charging may be halted, so let Home Assistant keep retrying.
+            raise ConfigEntryNotReady(
+                f"Could not restore the temperature limit after an interrupted "
+                f"MPPT reacquire: {err}"
+            ) from err
     await coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = coordinator
@@ -129,4 +142,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: EpeverConfigEntry) -> bo
 
 async def async_unload_entry(hass: HomeAssistant, entry: EpeverConfigEntry) -> bool:
     """Unload a config entry."""
-    return await hass.config_entries.async_unload_platforms(entry, _platforms(entry))
+    unloaded = await hass.config_entries.async_unload_platforms(
+        entry, _platforms(entry)
+    )
+    # A reload or removal must not touch the saved limit while it is in use.
+    await entry.runtime_data.async_wait_for_reacquire()
+    return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: EpeverConfigEntry) -> None:
+    """Remove the saved temperature limit along with the entry."""
+    store = temp_limit_store(hass, entry)
+    if (saved := await store.async_load()) is not None:
+        _LOGGER.warning(
+            "Removed while an MPPT reacquire was not confirmed as restored. If "
+            "solar charging stays halted, set the controller's inner temperature "
+            "upper limit (0x9019) back to %d",
+            saved["limit"],
+        )
+    await store.async_remove()
