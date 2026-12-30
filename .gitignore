@@ -2,7 +2,7 @@ __pycache__
 .cursor
 .storage
 blueprints
-custom_components/.DS_Store
+.DS_Store
 .HA_VERSION
 .ha_run.lock
 automations.yaml
@@ -13,3 +13,4 @@ home-assistant_v2.db
 scenes.yaml
 scripts.yaml
 secrets.yaml
+research/
