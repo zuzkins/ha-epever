@@ -58,22 +58,19 @@ Do not change the serial port parameters.
 [![Open Epever in the Marketplace or HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=zuzkins&repository=ha-epever&category=integration)
 
 The button opens Epever in Marketplace on Home Assistant 2026.11 and later, or
-in HACS on older versions with HACS installed. Follow the prompts to add the
-repository if needed, then install it.
+in HACS on older versions with HACS installed.
 
 ### Marketplace (Home Assistant 2026.11 and later)
 
 1. Open **Settings > Marketplace** as an administrator and search for **Epever**.
-2. If it does not appear, select **Add from link**, enter `https://github.com/zuzkins/ha-epever`, and select **Add**. Connect GitHub if prompted.
-3. Open **Epever**, select **Install**, and follow the setup or restart prompt.
+2. Open **Epever**, select **Install**, and follow the setup or restart prompt.
 
 Existing HACS installations migrate automatically to Marketplace. [Marketplace documentation](https://www.home-assistant.io/integrations/marketplace/#coming-from-hacs)
 
 ### HACS (Home Assistant 2026.10 and earlier)
 
 1. Open **HACS** in Home Assistant and search for **Epever**.
-2. If it does not appear, open **Custom repositories** in the three-dot menu and add `https://github.com/zuzkins/ha-epever` under **Integration**.
-3. Open **Epever**, select **Download**, and restart Home Assistant.
+2. Open **Epever**, select **Download**, and restart Home Assistant.
 
 <details>
 <summary>Manual installation</summary>
