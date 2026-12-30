@@ -20,6 +20,8 @@ _LOGGER = logging.getLogger(__name__)
 # Magic init sequence required by the Epever WiFi dongle after connect,
 # before any read/write.
 _INIT_SEQUENCE = bytes.fromhex("20020000")
+# The dongle ignores a request that arrives together with the init sequence.
+_INIT_PAUSE_SECONDS = 0.25
 
 # Load output controls from the Epever B-series protocol.
 LOAD_CONTROL_MODE_REGISTER = 0x903D
@@ -64,6 +66,47 @@ _TRIP_POLL_SECONDS = 2
 _RESTORE_ATTEMPTS = 5
 
 
+class EpeverClient(ModbusTcpClient):
+    """Modbus RTU over TCP client that starts every connection as the dongle needs.
+
+    ModbusTcpClient.send() fails in pymodbus 3.17, so the init sequence is sent
+    in place of a request that expects no response.
+    """
+
+    def __init__(self, host: str, port: int) -> None:
+        """Initialize without connecting."""
+        super().__init__(
+            host,
+            port=port,
+            retries=1,
+            framer=FramerType.RTU,
+            trace_packet=self._replace_with_init_sequence,
+        )
+        self._init_pending = False
+
+    def connect(self) -> bool:
+        """Connect if needed; pymodbus also calls this before every request."""
+        if self.connected:
+            return True
+        if not super().connect():
+            return False
+        self._init_pending = True
+        try:
+            self.read_input_registers(address=0x3100, no_response_expected=True)
+        except Exception:
+            # Left open, it would be used without the init sequence.
+            self.close()
+            raise
+        time.sleep(_INIT_PAUSE_SECONDS)
+        return True
+
+    def _replace_with_init_sequence(self, sending: bool, data: bytes) -> bytes:
+        if sending and self._init_pending:
+            self._init_pending = False
+            return _INIT_SEQUENCE
+        return data
+
+
 def get_pv_voltage(host: str, port: int, unit_id: int = 1) -> float | None:
     """Retrieve the current PV voltage from the Epever device over Modbus TCP.
 
@@ -75,15 +118,11 @@ def get_pv_voltage(host: str, port: int, unit_id: int = 1) -> float | None:
     Returns:
         PV voltage in volts, or None if an error occurs.
     """
-    # Use RTU framer over TCP if available (as per Epever protocol)
-    client = ModbusTcpClient(host=host, port=port, retries=1, framer=FramerType.RTU)
+    client = EpeverClient(host, port)
 
     try:
         if not client.connect():
             return None
-
-        # Send initialization sequence (required by Epever devices)
-        client.send(_INIT_SEQUENCE)
 
         # Read input register 0x3100 for PV voltage
         result = client.read_input_registers(address=0x3100, count=19)
@@ -192,16 +231,13 @@ def get_all_data(host: str, port: int, unit_id: int = 1) -> dict[str, Any] | Non
         EpeverReadError: if connecting or a segment read fails at the
             transport level; the message names the segment.
     """
-    client = ModbusTcpClient(host=host, port=port, retries=1, framer=FramerType.RTU)
+    client = EpeverClient(host, port)
 
     try:
         if not client.connect():
             raise EpeverReadError(
                 "connect", None, ConnectionError(f"could not connect to {host}:{port}")
             )
-
-        # Send initialization sequence (required by Epever devices)
-        client.send(_INIT_SEQUENCE)
 
         data: dict[str, Any] = {}
 
@@ -312,11 +348,10 @@ def set_load_control_mode(host: str, port: int, unit_id: int, mode: int) -> None
     if mode not in range(4):
         raise ValueError(f"Unsupported load control mode: {mode}")
 
-    client = ModbusTcpClient(host=host, port=port, retries=1, framer=FramerType.RTU)
+    client = EpeverClient(host, port)
     try:
         if not client.connect():
             raise ConnectionError(f"Could not connect to {host}:{port}")
-        client.send(_INIT_SEQUENCE)
 
         result = client.read_holding_registers(
             address=LOAD_CONTROL_MODE_REGISTER, count=1, device_id=unit_id
@@ -358,11 +393,10 @@ def _read_load_status(client: ModbusTcpClient, unit_id: int) -> tuple[str, bool]
 
 def set_manual_load_output(host: str, port: int, unit_id: int, enabled: bool) -> None:
     """Set and verify the manual load-output command."""
-    client = ModbusTcpClient(host=host, port=port, retries=1, framer=FramerType.RTU)
+    client = EpeverClient(host, port)
     try:
         if not client.connect():
             raise ConnectionError(f"Could not connect to {host}:{port}")
-        client.send(_INIT_SEQUENCE)
 
         result = client.read_holding_registers(
             address=LOAD_CONTROL_MODE_REGISTER, count=1, device_id=unit_id
@@ -474,10 +508,8 @@ def _restore_temp_limit(
         try:
             if reconnect or attempt > 1:
                 client.close()
-            if not client.connected:
-                if not client.connect():
-                    raise ConnectionError("reconnect failed")
-                client.send(_INIT_SEQUENCE)
+            if not client.connected and not client.connect():
+                raise ConnectionError("reconnect failed")
             result = client.write_registers(
                 TEMP_LIMIT_REGISTER, [value], device_id=unit_id
             )
@@ -528,11 +560,10 @@ def restore_interrupted_temp_limit(
         ConnectionError: if the device is unreachable.
         RuntimeError: if the limit can't be read or restored.
     """
-    client = ModbusTcpClient(host=host, port=port, retries=1, framer=FramerType.RTU)
+    client = EpeverClient(host, port)
     try:
         if not client.connect():
             raise ConnectionError(f"Could not connect to {host}:{port}")
-        client.send(_INIT_SEQUENCE)
         current = _read_temp_limit(client, unit_id)
         if current is None:
             raise RuntimeError(
@@ -583,11 +614,10 @@ def force_mppt_reacquire(
         ConnectionError: if the device is unreachable.
         RuntimeError: if a write fails or the protection never trips.
     """
-    client = ModbusTcpClient(host=host, port=port, retries=1, framer=FramerType.RTU)
+    client = EpeverClient(host, port)
     try:
         if not client.connect():
             raise ConnectionError(f"Could not connect to {host}:{port}")
-        client.send(_INIT_SEQUENCE)
 
         original = _read_temp_limit(client, unit_id)
         if original is None:

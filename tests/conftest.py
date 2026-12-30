@@ -218,6 +218,9 @@ HP_DUMP = [
 ]
 
 
+INIT_SEQUENCE = bytes.fromhex("20020000")
+
+
 def crc16(data):
     """Return the Modbus CRC in wire order."""
     crc = 0xFFFF
@@ -237,6 +240,7 @@ class FakeDongle:
         # Addresses answered with a Modbus exception.
         self.refused = set()
         self.refuse_writes = set()
+        self.inits = 0
         self.requests = []
         self.writes = []
         self.sock = socket.socket()
@@ -268,28 +272,37 @@ class FakeDongle:
                     pass
 
     def _handle(self, client):
+        # Stricter than the real dongle, which ignores a request arriving with
+        # the init sequence but answers the retry, hiding the mistake.
+        if client.recv(512) != INIT_SEQUENCE:
+            return
+        self.inits += 1
         while data := client.recv(512):
-            data = data.removeprefix(bytes.fromhex("20020000"))
-            if data[1:2] == b"\x10":
-                self._handle_write(client, data)
+            if data.startswith(INIT_SEQUENCE):
+                return
+            self._answer(client, data)
+
+    def _answer(self, client, data):
+        if data[1:2] == b"\x10":
+            self._handle_write(client, data)
+            return
+        for start in range(0, len(data) // 8 * 8, 8):
+            unit, function, address, count = struct.unpack(
+                ">BBHH", data[start : start + 6]
+            )
+            self.requests.append((function, address, count))
+            wanted = range(address, address + count)
+            if address in self.refused:
+                reply = bytes([unit, function | 0x80, 2])
+            elif function in (3, 4) and all(a in self.registers for a in wanted):
+                values = [self.registers[a] for a in wanted]
+                reply = bytes([unit, function, 2 * count])
+                reply += struct.pack(f">{count}H", *values)
+            elif self.silent_outside:
                 continue
-            for start in range(0, len(data) // 8 * 8, 8):
-                unit, function, address, count = struct.unpack(
-                    ">BBHH", data[start : start + 6]
-                )
-                self.requests.append((function, address, count))
-                wanted = range(address, address + count)
-                if address in self.refused:
-                    reply = bytes([unit, function | 0x80, 2])
-                elif function in (3, 4) and all(a in self.registers for a in wanted):
-                    values = [self.registers[a] for a in wanted]
-                    reply = bytes([unit, function, 2 * count])
-                    reply += struct.pack(f">{count}H", *values)
-                elif self.silent_outside:
-                    continue
-                else:
-                    reply = bytes([unit, function | 0x80, 2])
-                client.sendall(reply + crc16(reply))
+            else:
+                reply = bytes([unit, function | 0x80, 2])
+            client.sendall(reply + crc16(reply))
 
     def _handle_write(self, client, data):
         """Answer a write of a single holding register."""

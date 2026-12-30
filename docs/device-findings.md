@@ -7,6 +7,8 @@ documents differently. Seen on the devices named here; other firmware may differ
 
 - Speaks Modbus RTU framing inside TCP, not standard Modbus TCP (`FramerType.RTU`).
 - Needs the bytes `20 02 00 00` after every connect, before the first request.
+  A request that arrives together with them gets no answer. On the test device a
+  pause of 0.02 s was enough; the code waits 0.25 s.
 - Handles one client at a time. Polls can fail while the Solar Guardian app is open.
 - After a timeout, the rest of the poll is dropped, because a late reply could be
   taken for the answer to the next request.

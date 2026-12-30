@@ -9,10 +9,7 @@ unanswered instead of raising a Modbus exception.
 
 from typing import Any
 
-from pymodbus import FramerType
-from pymodbus.client import ModbusTcpClient
-
-from .epever_com import _INIT_SEQUENCE, EpeverReadError, _read_segment
+from .epever_com import EpeverClient, EpeverReadError, _read_segment
 
 # The live data block. It also answers with FC 0x03, with the same values.
 HP_FIRST_REGISTER = 0x3000
@@ -127,13 +124,12 @@ def get_hp_data(host: str, port: int, unit_id: int = 1) -> dict[str, Any]:
         EpeverReadError: if connecting or any read times out, or a live block
             read is refused. Refused HP_EXTRA_BLOCKS are left out.
     """
-    client = ModbusTcpClient(host=host, port=port, retries=1, framer=FramerType.RTU)
+    client = EpeverClient(host, port)
     try:
         if not client.connect():
             raise EpeverReadError(
                 "connect", None, ConnectionError(f"could not connect to {host}:{port}")
             )
-        client.send(_INIT_SEQUENCE)
 
         registers: dict[int, int] = {}
         end = HP_FIRST_REGISTER + HP_REGISTER_COUNT

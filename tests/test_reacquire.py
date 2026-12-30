@@ -4,6 +4,7 @@ import asyncio
 import json
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
@@ -12,15 +13,7 @@ from homeassistant.core import CoreState
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.storage import Store
 from homeassistant.util.file import WriteError
-from pymodbus.client import ModbusTcpClient
 from pymodbus.exceptions import ModbusIOException
-from pymodbus.pdu import ExceptionResponse
-from pymodbus.pdu.bit_message import ReadDiscreteInputsResponse
-from pymodbus.pdu.register_message import (
-    ReadHoldingRegistersResponse,
-    ReadInputRegistersResponse,
-    WriteMultipleRegistersResponse,
-)
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.zepever import epever_com
@@ -39,10 +32,20 @@ REAL_STORE_METHODS = {
 }
 
 
+def response(function_code, registers=(), bits=()):
+    """Reply of a mocked client; pymodbus renames its own classes."""
+    return SimpleNamespace(
+        function_code=function_code,
+        registers=registers,
+        bits=bits,
+        isError=lambda: function_code > 0x80,
+    )
+
+
 @pytest.fixture
 def modbus_client(monkeypatch):
     """Use a mock client with a connection state and no network traffic."""
-    client = Mock(spec=ModbusTcpClient, connected=False)
+    client = Mock(spec=epever_com.EpeverClient, connected=False)
 
     def connect():
         client.connected = True
@@ -53,8 +56,8 @@ def modbus_client(monkeypatch):
 
     client.connect.side_effect = connect
     client.close.side_effect = close
-    client.read_input_registers.return_value = ExceptionResponse(4, 2)
-    monkeypatch.setattr(epever_com, "ModbusTcpClient", Mock(return_value=client))
+    client.read_input_registers.return_value = response(0x84)
+    monkeypatch.setattr(epever_com, "EpeverClient", Mock(return_value=client))
     monkeypatch.setattr(epever_com.time, "sleep", Mock())
     return client
 
@@ -74,7 +77,9 @@ def storage(hass, tmp_path):
 def entry(hass, storage, tracer_dongle, monkeypatch):
     """Config entry of a Tracer whose limit is not the factory default."""
     monkeypatch.setattr(epever_com, "_TRIP_TIMEOUT_SECONDS", 0)
-    monkeypatch.setattr(epever_com.time, "sleep", Mock())
+    # Shorten the waits, but keep the pause the dongle needs after connecting.
+    pause, sleep = epever_com._INIT_PAUSE_SECONDS, epever_com.time.sleep
+    monkeypatch.setattr(epever_com.time, "sleep", lambda s: sleep(min(s, pause)))
     tracer_dongle.registers[REGISTER] = 8200
     entry = MockConfigEntry(
         domain="zepever",
@@ -304,16 +309,11 @@ async def test_lost_final_snapshot_keeps_cooldown(hass, storage, modbus_client):
     register = epever_com.TEMP_LIMIT_REGISTER
     disabled = epever_com.TEMP_LIMIT_DISABLE_VALUE
     modbus_client.read_holding_registers.side_effect = [
-        ReadHoldingRegistersResponse(registers=[value])
-        for value in (8200, disabled, 8200)
+        response(0x03, registers=[value]) for value in (8200, disabled, 8200)
     ]
-    modbus_client.write_registers.return_value = WriteMultipleRegistersResponse(
-        address=register, count=1
-    )
-    modbus_client.read_discrete_inputs.return_value = ReadDiscreteInputsResponse(
-        bits=[True]
-    )
-    snapshot = ReadInputRegistersResponse(registers=[2400, 100, 2400, 0])
+    modbus_client.write_registers.return_value = response(0x10)
+    modbus_client.read_discrete_inputs.return_value = response(0x02, bits=[True])
+    snapshot = response(0x04, registers=[2400, 100, 2400, 0])
     modbus_client.read_input_registers.side_effect = [
         snapshot,
         snapshot,
@@ -339,7 +339,7 @@ def test_restore_after_disable_reply_is_lost(modbus_client):
 
     def read_limit(*, address, count, device_id):
         assert (address, count, device_id) == (register, 1, 7)
-        return ReadHoldingRegistersResponse(registers=[value])
+        return response(0x03, registers=[value])
 
     def write_limit(address, values, *, device_id):
         nonlocal value
@@ -347,7 +347,7 @@ def test_restore_after_disable_reply_is_lost(modbus_client):
         (value,) = values
         if value == epever_com.TEMP_LIMIT_DISABLE_VALUE:
             raise ModbusIOException("disable reply timed out")
-        return WriteMultipleRegistersResponse(address=register, count=1)
+        return response(0x10)
 
     modbus_client.read_holding_registers.side_effect = read_limit
     modbus_client.write_registers.side_effect = write_limit
@@ -358,7 +358,6 @@ def test_restore_after_disable_reply_is_lost(modbus_client):
     assert value == original
     assert modbus_client.mock_calls == [
         call.connect(),
-        call.send(epever_com._INIT_SEQUENCE),
         call.read_holding_registers(address=register, count=1, device_id=7),
         call.read_input_registers(address=0x3100, count=4, device_id=7),
         call.write_registers(
@@ -366,7 +365,6 @@ def test_restore_after_disable_reply_is_lost(modbus_client):
         ),
         call.close(),
         call.connect(),
-        call.send(epever_com._INIT_SEQUENCE),
         call.write_registers(register, [original], device_id=7),
         call.read_holding_registers(address=register, count=1, device_id=7),
         call.close(),
@@ -375,10 +373,8 @@ def test_restore_after_disable_reply_is_lost(modbus_client):
 
 def test_disable_refusal_does_not_restore(modbus_client):
     """An explicit Modbus refusal requires only the initial write."""
-    modbus_client.read_holding_registers.return_value = ReadHoldingRegistersResponse(
-        registers=[8200]
-    )
-    modbus_client.write_registers.return_value = ExceptionResponse(16, 2)
+    modbus_client.read_holding_registers.return_value = response(0x03, registers=[8200])
+    modbus_client.write_registers.return_value = response(0x90)
 
     with pytest.raises(RuntimeError, match="Device rejected the disable write"):
         epever_com.force_mppt_reacquire("mock", 502, 1, 5, None, Mock())
@@ -390,22 +386,19 @@ def test_disable_refusal_does_not_restore(modbus_client):
     )
 
 
-def test_restore_retries_initialization_and_checks_readback(modbus_client):
-    """Retry a failed handshake and a write that the controller ignored."""
+def test_restore_retries_connecting_and_checks_readback(modbus_client):
+    """Retry a failed connection and a write that the controller ignored."""
     register = epever_com.TEMP_LIMIT_REGISTER
-    modbus_client.send.side_effect = [OSError("initialization failed"), 4, 4]
-    modbus_client.write_registers.return_value = WriteMultipleRegistersResponse(
-        address=register, count=1
-    )
+    modbus_client.connect.side_effect = [OSError("connection failed"), True, True]
+    modbus_client.write_registers.return_value = response(0x10)
     modbus_client.read_holding_registers.side_effect = [
-        ReadHoldingRegistersResponse(registers=[epever_com.TEMP_LIMIT_DISABLE_VALUE]),
-        ReadHoldingRegistersResponse(registers=[8200]),
+        response(0x03, registers=[epever_com.TEMP_LIMIT_DISABLE_VALUE]),
+        response(0x03, registers=[8200]),
     ]
 
     epever_com._restore_temp_limit(modbus_client, 7, 8200)
 
     assert modbus_client.connect.call_count == 3
-    assert modbus_client.send.call_args_list == [call(epever_com._INIT_SEQUENCE)] * 3
     assert (
         modbus_client.write_registers.call_args_list
         == [call(register, [8200], device_id=7)] * 2
@@ -421,5 +414,4 @@ def test_restore_stops_after_retry_limit(modbus_client):
         epever_com._restore_temp_limit(modbus_client, 7, 8200)
 
     assert modbus_client.connect.call_count == epever_com._RESTORE_ATTEMPTS
-    modbus_client.send.assert_not_called()
     modbus_client.write_registers.assert_not_called()
